@@ -305,7 +305,7 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
         },
         onPhaseAnimDone: (nextPhase) => {
           setPhase(nextPhase);
-          if (nextPhase === "posted") {
+          if (nextPhase === "posted" || (nextPhase === "idle" && isPostingLocalRef.current)) {
             isPostingLocalRef.current = false;
             showToast("success", "Sealed & dropped inside the post box! Saved in 'My Sent'.");
             setPages([""]);
@@ -463,6 +463,22 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
       if (drawTool === "type") window.setTimeout(() => textareaRef.current?.focus(), 200);
     } else if (phase === "idle" || phase === "posted") {
       scene.setPhase(phase);
+    } else if (phase === "posting") {
+      // Fail-safe reset in case the tab is backgrounded during the drop animation
+      const guard = window.setTimeout(() => {
+        if (isPostingLocalRef.current) {
+          isPostingLocalRef.current = false;
+          setPages([""]);
+          setDrawFlags([false]);
+          setActivePage(0);
+          setDrawTool("type");
+          setSelectedStamp(null);
+          setSenderName("");
+          setPageOverflow(false);
+          setPhase("idle");
+        }
+      }, 3600);
+      return () => window.clearTimeout(guard);
     }
   }, [phase]); // eslint-disable-line react-hooks/exhaustive-deps
 

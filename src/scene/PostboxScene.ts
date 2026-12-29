@@ -520,9 +520,9 @@ export class PostboxScene {
     crayonHolder.position.set(-0.24, 0, -0.78);
     this.scene.add(crayonHolder);
 
-    // Ink bottle
+    // Ink bottle (spaced cleanly behind pen cap!)
     const inkBottle = new THREE.Group();
-    inkBottle.position.set(-0.24, 0, -0.35);
+    inkBottle.position.set(-0.24, 0, -0.52);
     const glassBottle = new THREE.Mesh(
       new THREE.CylinderGeometry(0.13, 0.15, 0.22, 16),
       new THREE.MeshPhysicalMaterial({
@@ -1618,9 +1618,8 @@ export class PostboxScene {
     pa.elapsed += dt;
     const t = Math.min(1, pa.elapsed / pa.duration);
     const packet = pa.packet;
-    if (!packet) return;
 
-    if (t < 0.52) {
+    if (t < 0.52 && packet) {
       const u = easeInOutCubic(t / 0.52);
       const inv = 1 - u;
       packet.position.set(
@@ -1635,18 +1634,20 @@ export class PostboxScene {
         this.flapTarget = 0.92;
         sfx.metalFlap(true);
       }
-    } else if (t < 0.78) {
+    } else if (t < 0.78 && packet) {
       const u = easeInOutCubic((t - 0.52) / 0.26);
       packet.position.lerpVectors(pa.slotFront, pa.slotInside, u);
       packet.rotation.set(0.25 + u * 0.3, 0.12 * (1 - u), 0);
       packet.scale.setScalar(1.0);
     } else if (!pa.droppedIntoPhysics) {
       pa.droppedIntoPhysics = true;
-      this.scene.remove(packet);
-      pa.disposePacket?.();
-      pa.packet = null;
-      if (pa.envelope) {
-        this.spawnLetterBody(pa.envelope, true);
+      if (packet) {
+        this.scene.remove(packet);
+        pa.disposePacket?.();
+        pa.packet = null;
+      }
+      if (pa.envelope && !this.letterById.has(pa.envelope.id)) {
+        this.spawnLetterBody(pa.envelope, true).catch(() => {});
       }
       this.flapTarget = 0;
       sfx.metalFlap(false);
@@ -1654,16 +1655,22 @@ export class PostboxScene {
 
     if (t >= 1) {
       pa.active = false;
-      this.currentPhase = "posted";
+      pa.packet = null;
+      pa.disposePacket = null;
+      pa.envelope = null;
+      this.flapTarget = 0;
+      this.currentPhase = "idle";
       this.resetAllDrawings();
       this.currentPageIdx = 0;
+      this.currentPageTotal = 1;
       this.currentPageText = "";
       this.redrawCurrentPaper(false);
       this.foldableRig.setFoldProgress(0, 0);
       this.foldState.folded = false;
       this.foldableRig.setStampOverlay(null);
       this.foldableRig.root.visible = true;
-      this.opts.onPhaseAnimDone?.("posted");
+      this.goToHeroView(false);
+      this.opts.onPhaseAnimDone?.("idle");
     }
   }
 
