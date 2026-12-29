@@ -784,7 +784,7 @@ export function AdminDashboardPage({ onNavigatePublic }: AdminDashboardPageProps
                       </span>
                     </div>
                     <span className={`box-status-badge ${b.timeReached ? "open" : "sealed"}`}>
-                      {b.revealPubliclyOnUnlock ? "Public" : "Key Private"}
+                      {b.timeReached ? "PIN Unlock Ready" : "Locked"}
                     </span>
                   </div>
                   <div className="box-admin-metrics">
@@ -811,10 +811,6 @@ export function AdminDashboardPage({ onNavigatePublic }: AdminDashboardPageProps
                     <button type="button" className="btn-ghost-sm" onClick={() => toggleUnlockTime(b)}>
                       {b.timeReached ? <Lock size={12} /> : <LockOpen size={12} />}
                       {b.timeReached ? "Re-seal" : "Open Time"}
-                    </button>
-                    <button type="button" className="btn-ghost-sm" onClick={() => togglePublicReveal(b)}>
-                      <Globe size={12} />
-                      {b.revealPubliclyOnUnlock ? "Make Private" : "Make Public"}
                     </button>
                     <button
                       type="button"

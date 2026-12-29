@@ -310,11 +310,13 @@ export function createApp() {
 
     const boxLetters = await store.listLettersByBox(slug);
     const timeReached = isBoxTimeReached(box);
-    const isAdmin = await verifyAdminToken(store, req.cookies?.[SESSION_COOKIE]);
     const isOwner = Boolean(
-      box.ownerKeyHash && (await verifyOwnerToken(store, req.cookies?.[ownerCookieName(slug)], slug)),
+      await verifyOwnerToken(store, req.cookies?.[ownerCookieName(slug)], slug),
     );
-    const canRead = isAdmin || (timeReached && (box.revealPubliclyOnUnlock || isOwner));
+    // STRICT RULE: Public route NEVER unlocks via Admin cookie or public flag!
+    // ONLY the box creator with a verified Secret PIN session AND time >= Jan 1, 2027 00:00 IST can read.
+    // (Admin reads everything exclusively inside /admin via /api/admin/*!)
+    const canRead = timeReached && isOwner;
 
     res.json({
       box: {
@@ -324,8 +326,8 @@ export function createApp() {
         greeting: box.greeting,
         refCode: box.refCode,
         unlockAt: box.unlockAt,
-        revealPubliclyOnUnlock: box.revealPubliclyOnUnlock,
-        requiresOwnerKey: !box.revealPubliclyOnUnlock,
+        revealPubliclyOnUnlock: false,
+        requiresOwnerKey: true,
         hasOwnerKey: Boolean(box.ownerKeyHash),
         createdAt: box.createdAt,
       },
@@ -334,7 +336,6 @@ export function createApp() {
       isUnlocked: canRead,
       serverNow: new Date().toISOString(),
       total: boxLetters.length,
-      // STRICT PRIVACY: never leak ANY letter body, drawing, or sender name unless authorized!
       letters: boxLetters.map((l) =>
         canRead
           ? {
@@ -378,6 +379,21 @@ export function createApp() {
       return res.status(401).json({ error: "Incorrect Owner Key. Only the box creator can open this box." });
     }
 
+    const timeReached = isBoxTimeReached(box);
+    if (!timeReached) {
+      await silentLog(store, req, res, "owner_verified", {
+        boxSlug: slug,
+        detail: "Secret PIN checked before Jan 1, 2027 (kept locked)",
+      });
+      return res.status(403).json({
+        keyValid: true,
+        unlocked: false,
+        error: "Your PIN is valid, but this box unlocks sharply on Jan 1, 2027 · 12:00 AM IST!",
+        unlockAt: box.unlockAt,
+        serverNow: new Date().toISOString(),
+      });
+    }
+
     const token = await signOwnerToken(store, slug);
     const isSecure = req.secure || req.headers["x-forwarded-proto"] === "https";
     res.cookie(ownerCookieName(slug), token, {
@@ -387,21 +403,6 @@ export function createApp() {
       maxAge: SESSION_TTL_MS,
       path: "/",
     });
-
-    const timeReached = isBoxTimeReached(box);
-    if (!timeReached) {
-      await silentLog(store, req, res, "owner_verified", {
-        boxSlug: slug,
-        detail: "Owner key verified before Jan 1, 2027",
-      });
-      return res.status(403).json({
-        keyValid: true,
-        unlocked: false,
-        error: "Your Owner Key is verified! This box unlocks sharply on Jan 1, 2027 at 12:00 AM IST.",
-        unlockAt: box.unlockAt,
-        serverNow: new Date().toISOString(),
-      });
-    }
 
     await silentLog(store, req, res, "unlock_opened", {
       boxSlug: slug,
@@ -434,20 +435,19 @@ export function createApp() {
     if (!box) return res.status(404).json({ error: "Post box not found" });
 
     const timeReached = isBoxTimeReached(box);
-    const isAdmin = await verifyAdminToken(store, req.cookies?.[SESSION_COOKIE]);
     const isOwner = Boolean(
-      box.ownerKeyHash && (await verifyOwnerToken(store, req.cookies?.[ownerCookieName(slug)], slug)),
+      await verifyOwnerToken(store, req.cookies?.[ownerCookieName(slug)], slug),
     );
-    const canRead = isAdmin || (timeReached && (box.revealPubliclyOnUnlock || isOwner));
+    const canRead = timeReached && isOwner;
 
     if (!canRead) {
       return res.status(403).json({
         error: timeReached
-          ? "Private box — enter the creator's secret Owner Key to read letters."
+          ? "Locked — click the padlock and enter the creator's 4-digit Secret PIN to read."
           : "This post box is sealed until Jan 1, 2027, 12:00 AM IST.",
         unlockAt: box.unlockAt,
         serverNow: new Date().toISOString(),
-        requiresOwnerKey: !box.revealPubliclyOnUnlock,
+        requiresOwnerKey: true,
       });
     }
     const letter = await store.getLetter(req.params.id);

@@ -759,37 +759,27 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
               </button>
             )}
 
-            {isUnlocked ? (
+            {/* Close Box button appears ONLY AFTER creator unlocked via padlock + 4-digit PIN on Jan 1, 2027+ */}
+            {isUnlocked && boxDoorOpen && (
               <button
                 type="button"
                 className="btn-unlock-box public-unlock-btn"
                 onClick={() => {
                   sfx.unlock();
-                  sceneRef.current?.setBoxOpen(!boxDoorOpen);
+                  sceneRef.current?.setBoxOpen(false);
                 }}
               >
-                {boxDoorOpen ? <Lock size={16} /> : <MailOpen size={16} />}
-                <span>{boxDoorOpen ? "Close Box" : "Open & Read"}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="btn-unlock-box"
-                onClick={() => {
-                  ensureBgmOnce();
-                  setOwnerKeyMsg(null);
-                  setShowOwnerKeyModal(true);
-                }}
-              >
-                <KeyRound size={15} />
-                <span>Owner Key</span>
+                <Lock size={16} />
+                <span>Close Box</span>
               </button>
             )}
           </div>
           <p className="hud-hint">
             {isUnlocked
-              ? "Unlocked for the box owner! Click any letter inside to read."
-              : "Drop letters anytime · Only the creator's Secret Key opens this box on Jan 1, 2027."}
+              ? "Unlocked by creator PIN — tap any letter inside to read."
+              : timeReached
+                ? "Drop letters anytime · Click the padlock & enter the creator's 4-digit PIN to open."
+                : "Drop letters anytime · Locked until Jan 1, 2027 · Click the padlock for info."}
           </p>
         </div>
       )}
@@ -1125,29 +1115,46 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
             </header>
             <form className="share-body" onSubmit={handleOwnerKeySubmit}>
               <div className="rule-callout">
-                <strong>Strict Lock Rule:</strong> Nobody can open this padlock or read any letters anytime. Starting{" "}
-                <strong>Jan 1, 2027 · 12:00 AM IST</strong>, ONLY the box creator can enter the{" "}
-                <strong>Secret PIN</strong> to unlock and read! You can view only what you sent under{" "}
-                <strong>My Sent</strong>.
+                {timeReached ? (
+                  <>
+                    <strong>Creator Unlock:</strong> Only the person who created this box link can unlock it. Enter
+                    your <strong>4-digit Secret PIN</strong> below to open the padlock and read messages!
+                  </>
+                ) : (
+                  <>
+                    <strong>Locked Until Jan 1, 2027 · 12:00 AM IST:</strong> Nobody can open or read this box before
+                    New Year midnight. Starting January 1, 2027, only the box creator can click this padlock and enter
+                    the <strong>4-digit Secret PIN</strong> to unlock!
+                  </>
+                )}
               </div>
-              <label className="stamp-field">
-                <span>Creator Secret PIN</span>
-                <input
-                  type="password"
-                  value={ownerKeyInput}
-                  onChange={(e) => setOwnerKeyInput(e.target.value)}
-                  placeholder="Enter Secret PIN (4+ chars)"
-                  autoFocus
-                  required
-                />
-              </label>
-              {ownerKeyMsg && (
-                <p className={`settings-msg ${ownerKeyMsg.ok ? "ok" : "err"}`}>{ownerKeyMsg.text}</p>
+              {timeReached && (
+                <>
+                  <label className="stamp-field">
+                    <span>Creator Secret PIN</span>
+                    <input
+                      type="password"
+                      value={ownerKeyInput}
+                      onChange={(e) => setOwnerKeyInput(e.target.value)}
+                      placeholder="Enter your 4-digit Secret PIN"
+                      autoFocus
+                      required
+                    />
+                  </label>
+                  {ownerKeyMsg && (
+                    <p className={`settings-msg ${ownerKeyMsg.ok ? "ok" : "err"}`}>{ownerKeyMsg.text}</p>
+                  )}
+                  <button type="submit" className="btn-primary" disabled={unlockingKey}>
+                    <KeyRound size={15} />
+                    <span>{unlockingKey ? "Checking PIN…" : "Unlock Padlock"}</span>
+                  </button>
+                </>
               )}
-              <button type="submit" className="btn-primary" disabled={unlockingKey}>
-                <KeyRound size={15} />
-                <span>{unlockingKey ? "Checking Key…" : "Unlock Box"}</span>
-              </button>
+              {!timeReached && (
+                <button type="button" className="btn-secondary" onClick={() => setShowOwnerKeyModal(false)}>
+                  Got It — Keep Sealed
+                </button>
+              )}
             </form>
           </div>
         </div>
