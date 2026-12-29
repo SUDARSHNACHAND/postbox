@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+
+# Production build
+dist/
+
+# Local private data & secrets (never push to GitHub!)
+server/data/
+.env
+.env.local
+.env*.local
+
+# Vercel
+.vercel/
+
+# Logs & OS junk
+*.log
+.DS_Store
+Thumbs.db
