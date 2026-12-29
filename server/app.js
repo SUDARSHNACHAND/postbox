@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   createPasswordRecord,
   DEFAULT_UNLOCK_AT,
+  generateOwnerKey,
   getStore,
   verifyPassword,
 } from "./storage.js";
@@ -88,9 +89,51 @@ function toPublicEnvelope(letter) {
   };
 }
 
+function ownerCookieName(slug) {
+  return `pb_own_${slug.replace(/[^a-z0-9_]/gi, "_").slice(0, 32)}`;
+}
+
+async function signOwnerToken(store, slug) {
+  const secret = await store.getSessionSecret();
+  const payload = Buffer.from(
+    JSON.stringify({ role: "owner", slug, iat: Date.now(), exp: Date.now() + SESSION_TTL_MS }),
+    "utf8",
+  ).toString("base64url");
+  const sig = crypto.createHmac("sha256", secret).update(payload).digest("base64url");
+  return `${payload}.${sig}`;
+}
+
+async function verifyOwnerToken(store, token, slug) {
+  if (!token || typeof token !== "string") return false;
+  const parts = token.split(".");
+  if (parts.length !== 2) return false;
+  const [payload, sig] = parts;
+  const secret = await store.getSessionSecret();
+  const expected = crypto.createHmac("sha256", secret).update(payload).digest("base64url");
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    return parsed.role === "owner" && parsed.slug === slug && Date.now() < parsed.exp;
+  } catch {
+    return false;
+  }
+}
+
+function maskOwnerKeyHint(rawKey) {
+  const s = String(rawKey || "").trim();
+  if (s.length <= 4) return "••••";
+  return `${s.slice(0, 3)}••••${s.slice(-2)}`;
+}
+
+function isBoxTimeReached(box) {
+  return Boolean(box && Date.now() >= Date.parse(box.unlockAt));
+}
+
 function isBoxPubliclyUnlocked(box) {
   if (!box || !box.revealPubliclyOnUnlock) return false;
-  return Date.now() >= Date.parse(box.unlockAt);
+  return isBoxTimeReached(box);
 }
 
 function slugify(input) {
@@ -266,7 +309,12 @@ export function createApp() {
     }
 
     const boxLetters = await store.listLettersByBox(slug);
-    const unlocked = isBoxPubliclyUnlocked(box);
+    const timeReached = isBoxTimeReached(box);
+    const isAdmin = await verifyAdminToken(store, req.cookies?.[SESSION_COOKIE]);
+    const isOwner = Boolean(
+      box.ownerKeyHash && (await verifyOwnerToken(store, req.cookies?.[ownerCookieName(slug)], slug)),
+    );
+    const canRead = isAdmin || (timeReached && (box.revealPubliclyOnUnlock || isOwner));
 
     res.json({
       box: {
@@ -277,14 +325,18 @@ export function createApp() {
         refCode: box.refCode,
         unlockAt: box.unlockAt,
         revealPubliclyOnUnlock: box.revealPubliclyOnUnlock,
+        requiresOwnerKey: !box.revealPubliclyOnUnlock,
+        hasOwnerKey: Boolean(box.ownerKeyHash),
         createdAt: box.createdAt,
       },
-      isUnlocked: unlocked,
+      timeReached,
+      isOwner,
+      isUnlocked: canRead,
       serverNow: new Date().toISOString(),
       total: boxLetters.length,
-      // STRICT SECURITY: never leak letter text, drawings, or sender name before unlockAt!
+      // STRICT PRIVACY: never leak ANY letter body, drawing, or sender name unless authorized!
       letters: boxLetters.map((l) =>
-        unlocked
+        canRead
           ? {
               ...toPublicEnvelope(l),
               pages: l.pages,
@@ -296,18 +348,106 @@ export function createApp() {
     });
   });
 
-  // ---- PUBLIC: Read single letter (ONLY allowed once box unlock time has passed!) ----
+  // ---- OWNER KEY UNLOCK: Creator enters their private key to unlock their own box! ----
+  app.post("/api/boxes/:slug/unlock", async (req, res) => {
+    const ip = req.ip || req.socket?.remoteAddress || "unknown";
+    if (!checkRateLimit(ip)) {
+      return res.status(429).json({ error: "Too many attempts. Please wait a minute." });
+    }
+    const slug = slugify(req.params.slug) || "main";
+    const box = await store.getBox(slug);
+    if (!box) return res.status(404).json({ error: "Post box not found." });
+
+    const rawKey = typeof req.body?.ownerKey === "string" ? req.body.ownerKey.trim() : "";
+    if (!rawKey) return res.status(400).json({ error: "Please enter the secret Owner Key." });
+
+    let valid = false;
+    if (box.ownerKeyHash && box.ownerKeySalt) {
+      valid = verifyPassword(rawKey, box.ownerKeySalt, box.ownerKeyHash);
+    } else if (slug === "main") {
+      // Main box is owned by Admin password!
+      const adminCfg = await store.getAdminConfig();
+      valid = Boolean(adminCfg && verifyPassword(rawKey, adminCfg.salt, adminCfg.hash));
+    }
+
+    if (!valid) {
+      await silentLog(store, req, res, "lock_clicked", {
+        boxSlug: slug,
+        detail: "Invalid Owner Key attempt",
+      });
+      return res.status(401).json({ error: "Incorrect Owner Key. Only the box creator can open this box." });
+    }
+
+    const token = await signOwnerToken(store, slug);
+    const isSecure = req.secure || req.headers["x-forwarded-proto"] === "https";
+    res.cookie(ownerCookieName(slug), token, {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: isSecure,
+      maxAge: SESSION_TTL_MS,
+      path: "/",
+    });
+
+    const timeReached = isBoxTimeReached(box);
+    if (!timeReached) {
+      await silentLog(store, req, res, "owner_verified", {
+        boxSlug: slug,
+        detail: "Owner key verified before Jan 1, 2027",
+      });
+      return res.status(403).json({
+        keyValid: true,
+        unlocked: false,
+        error: "Your Owner Key is verified! This box unlocks sharply on Jan 1, 2027 at 12:00 AM IST.",
+        unlockAt: box.unlockAt,
+        serverNow: new Date().toISOString(),
+      });
+    }
+
+    await silentLog(store, req, res, "unlock_opened", {
+      boxSlug: slug,
+      detail: "Box unlocked with Owner Key",
+    });
+
+    const boxLetters = await store.listLettersByBox(slug);
+    res.json({
+      keyValid: true,
+      unlocked: true,
+      letters: boxLetters.map((l) => ({
+        ...toPublicEnvelope(l),
+        pages: l.pages,
+        drawings: l.drawings,
+        senderName: l.senderName,
+      })),
+    });
+  });
+
+  app.post("/api/boxes/:slug/owner-logout", (req, res) => {
+    const slug = slugify(req.params.slug) || "main";
+    res.clearCookie(ownerCookieName(slug), { path: "/" });
+    res.json({ ok: true });
+  });
+
+  // ---- PUBLIC: Read single letter (ONLY allowed when Admin OR unlocked public OR valid Owner!) ----
   app.get("/api/boxes/:slug/letters/:id", async (req, res) => {
     const slug = slugify(req.params.slug) || "main";
     const box = await store.getBox(slug);
     if (!box) return res.status(404).json({ error: "Post box not found" });
 
-    const unlocked = isBoxPubliclyUnlocked(box);
-    if (!unlocked) {
+    const timeReached = isBoxTimeReached(box);
+    const isAdmin = await verifyAdminToken(store, req.cookies?.[SESSION_COOKIE]);
+    const isOwner = Boolean(
+      box.ownerKeyHash && (await verifyOwnerToken(store, req.cookies?.[ownerCookieName(slug)], slug)),
+    );
+    const canRead = isAdmin || (timeReached && (box.revealPubliclyOnUnlock || isOwner));
+
+    if (!canRead) {
       return res.status(403).json({
-        error: "This post box is sealed until unlock time.",
+        error: timeReached
+          ? "Private box — enter the creator's secret Owner Key to read letters."
+          : "This post box is sealed until Jan 1, 2027, 12:00 AM IST.",
         unlockAt: box.unlockAt,
         serverNow: new Date().toISOString(),
+        requiresOwnerKey: !box.revealPubliclyOnUnlock,
       });
     }
     const letter = await store.getLetter(req.params.id);
@@ -388,9 +528,9 @@ export function createApp() {
     res.status(201).json({ envelope: pub, total: boxLetters.length });
   });
 
-  // ---- PUBLIC: Create your own shareable Post Box & referral link ----
+  // ---- PUBLIC: Create your own private shareable Post Box (generates unique Secret Owner Key!) ----
   app.post("/api/boxes", async (req, res) => {
-    const { title, creatorName, greeting, preferredSlug, unlockAt } = req.body || {};
+    const { title, creatorName, greeting, preferredSlug, unlockAt, customOwnerKey } = req.body || {};
     const cleanTitle = String(title || "").trim().slice(0, 60);
     if (cleanTitle.length < 2) {
       return res.status(400).json({ error: "Please enter a name for your post box." });
@@ -411,16 +551,25 @@ export function createApp() {
       }
     }
 
+    const rawOwnerKey =
+      typeof customOwnerKey === "string" && customOwnerKey.trim().length >= 4
+        ? customOwnerKey.trim().slice(0, 32)
+        : generateOwnerKey();
+    const keyRec = createPasswordRecord(rawOwnerKey);
+
     const box = {
       slug,
       title: cleanTitle,
       creatorName: String(creatorName || "Friend").trim().slice(0, 40) || "Friend",
       greeting:
         String(greeting || "").trim().slice(0, 180) ||
-        "Write or draw a wish for 2027 and drop it in! Unlocks on January 1, 2027.",
+        "Write or draw anytime — no closing deadline! Only the box owner with the secret key can open on Jan 1, 2027.",
       refCode: crypto.randomBytes(3).toString("hex"),
+      ownerKeySalt: keyRec.salt,
+      ownerKeyHash: keyRec.hash,
+      ownerKeyHint: maskOwnerKeyHint(rawOwnerKey),
       unlockAt: safeUnlock,
-      revealPubliclyOnUnlock: true,
+      revealPubliclyOnUnlock: false, // STRICT PRIVACY: only creator with Owner Key opens!
       viewsCount: 0,
       sharesCount: 0,
       createdAt: new Date().toISOString(),
@@ -430,11 +579,24 @@ export function createApp() {
     await silentLog(store, req, res, "box_created", {
       boxSlug: slug,
       refCode: box.refCode,
-      detail: `Created "${box.title}" by ${box.creatorName}`,
+      detail: `Created "${box.title}" by ${box.creatorName} (Owner Key protected)`,
     });
 
     res.status(201).json({
-      box,
+      box: {
+        slug: box.slug,
+        title: box.title,
+        creatorName: box.creatorName,
+        greeting: box.greeting,
+        refCode: box.refCode,
+        unlockAt: box.unlockAt,
+        revealPubliclyOnUnlock: box.revealPubliclyOnUnlock,
+        requiresOwnerKey: true,
+        hasOwnerKey: true,
+        ownerKeyHint: box.ownerKeyHint,
+        createdAt: box.createdAt,
+      },
+      ownerKey: rawOwnerKey, // Returned ONCE at creation!
       sharePath: `/b/${box.slug}?ref=${box.refCode}`,
     });
   });
@@ -507,8 +669,20 @@ export function createApp() {
     const boxSummaries = boxes.map((b) => {
       const boxLetters = allLetters.filter((l) => l.boxSlug === b.slug);
       return {
-        ...b,
+        slug: b.slug,
+        title: b.title,
+        creatorName: b.creatorName,
+        greeting: b.greeting,
+        refCode: b.refCode,
+        ownerKeyHint: b.ownerKeyHint || (b.slug === "main" ? "Admin Key" : null),
+        hasOwnerKey: Boolean(b.ownerKeyHash),
+        unlockAt: b.unlockAt,
+        revealPubliclyOnUnlock: b.revealPubliclyOnUnlock,
+        viewsCount: b.viewsCount || 0,
+        sharesCount: b.sharesCount || 0,
+        createdAt: b.createdAt,
         isUnlockedForPublic: isBoxPubliclyUnlocked(b),
+        timeReached: isBoxTimeReached(b),
         letterCount: boxLetters.length,
         unreadCount: boxLetters.filter((l) => !l.isRead).length,
       };
@@ -566,6 +740,20 @@ export function createApp() {
     if (!updated) return res.status(404).json({ error: "Box not found" });
     broadcast("box-updated", { slug, unlockAt: updated.unlockAt, isUnlocked: isBoxPubliclyUnlocked(updated) });
     res.json({ box: updated, isUnlockedForPublic: isBoxPubliclyUnlocked(updated) });
+  });
+
+  app.post("/api/admin/boxes/:slug/reset-owner-key", requireAdmin, async (req, res) => {
+    const slug = slugify(req.params.slug);
+    const box = await store.getBox(slug);
+    if (!box) return res.status(404).json({ error: "Box not found" });
+    const newKey = generateOwnerKey();
+    const rec = createPasswordRecord(newKey);
+    await store.updateBox(slug, {
+      ownerKeySalt: rec.salt,
+      ownerKeyHash: rec.hash,
+      ownerKeyHint: maskOwnerKeyHint(newKey),
+    });
+    res.json({ slug, newOwnerKey: newKey, hint: maskOwnerKeyHint(newKey) });
   });
 
   app.delete("/api/admin/boxes/:slug", requireAdmin, async (req, res) => {

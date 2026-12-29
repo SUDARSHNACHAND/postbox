@@ -9,6 +9,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Globe,
   KeyRound,
   Lock,
   LockOpen,
@@ -73,10 +74,11 @@ export function AdminDashboardPage({ onNavigatePublic }: AdminDashboardPageProps
   const [currentPw, setCurrentPw] = useState("");
   const [newPw, setNewPw] = useState("");
   const [pwMsg, setPwMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [resetKeyResult, setResetKeyResult] = useState<{ slug: string; key: string } | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
-    window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3600);
+    window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 3800);
   }, []);
 
   useEffect(() => {
@@ -87,22 +89,49 @@ export function AdminDashboardPage({ onNavigatePublic }: AdminDashboardPageProps
       .finally(() => setAuthChecked(true));
   }, []);
 
-  const fetchOverview = useCallback(async () => {
-    const resp = await fetch("/api/admin/overview");
-    if (resp.status === 401) {
-      setAuthenticated(false);
-      return null;
-    }
-    const data = await resp.json();
-    setStorageMode(data.storageMode || "local-json");
-    setStats(data.stats);
-    setBoxes(data.boxes || []);
-    setLetters(data.letters || []);
-    setActivity(data.activity || []);
-    return data.letters as FullLetter[];
+  const syncSceneForBox = useCallback((slug: string, allLetters: FullLetter[]) => {
+    if (!sceneRef.current) return;
+    const target = slug === "all" ? "main" : slug;
+    const envs: PublicEnvelope[] = allLetters
+      .filter((l) => l.boxSlug === target)
+      .map((l) => ({
+        id: l.id,
+        boxSlug: l.boxSlug,
+        pageCount: l.pageCount,
+        stamp: l.stamp,
+        inkColor: l.inkColor,
+        paperTint: l.paperTint,
+        dropSeed: l.dropSeed,
+        createdAt: l.createdAt,
+      }));
+    sceneRef.current.replaceLetters(envs);
   }, []);
 
-  // Boot 3D scene showing letters for selectedBoxSlug (or main box when "all")
+  const fetchOverview = useCallback(async () => {
+    try {
+      const resp = await fetch("/api/admin/overview");
+      if (resp.status === 401) {
+        setAuthenticated(false);
+        return null;
+      }
+      if (!resp.ok) {
+        showToast("Failed to load dashboard data.");
+        return null;
+      }
+      const data = await resp.json();
+      setStorageMode(data.storageMode || "local-json");
+      setStats(data.stats);
+      setBoxes(data.boxes || []);
+      setLetters(data.letters || []);
+      setActivity(data.activity || []);
+      return (data.letters || []) as FullLetter[];
+    } catch {
+      showToast("Network error while refreshing.");
+      return null;
+    }
+  }, [showToast]);
+
+  // Boot 3D scene
   useEffect(() => {
     if (!authenticated || !containerRef.current) return;
     let active = true;
@@ -130,7 +159,7 @@ export function AdminDashboardPage({ onNavigatePublic }: AdminDashboardPageProps
         container: containerRef.current,
         mode: "admin",
         onLockedClick: () => {
-          showToast("Click 'Unlock & Open Post Box' with your brass key to read letters!");
+          showToast("Opening post box with your Admin key…");
         },
         onSelectLetter: (letterId) => {
           openLetterById(letterId);
@@ -146,7 +175,7 @@ export function AdminDashboardPage({ onNavigatePublic }: AdminDashboardPageProps
           const env: PublicEnvelope = JSON.parse((ev as MessageEvent).data);
           await fetchOverview();
           if (env.boxSlug === "main") scene?.addRemoteLetter(env);
-          showToast("New letter just dropped in!");
+          showToast("New letter just arrived!");
         } catch {
           // ignore
         }
@@ -172,90 +201,150 @@ export function AdminDashboardPage({ onNavigatePublic }: AdminDashboardPageProps
     };
   }, [authenticated, fetchOverview, showToast]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Sync 3D glass container when Admin filters by a specific box!
+  // Keep 3D glass container synced cleanly whenever box filter changes
   useEffect(() => {
-    if (!sceneRef.current) return;
-    const targetSlug = selectedBoxSlug === "all" ? "main" : selectedBoxSlug;
-    const envs: PublicEnvelope[] = letters
-      .filter((l) => l.boxSlug === targetSlug)
-      .map((l) => ({
-        id: l.id,
-        boxSlug: l.boxSlug,
-        pageCount: l.pageCount,
-        stamp: l.stamp,
-        inkColor: l.inkColor,
-        paperTint: l.paperTint,
-        dropSeed: l.dropSeed,
-        createdAt: l.createdAt,
-      }));
-    sceneRef.current.replaceLetters(envs);
-  }, [selectedBoxSlug]); // eslint-disable-line react-hooks/exhaustive-deps
+    syncSceneForBox(selectedBoxSlug, letters);
+  }, [selectedBoxSlug, letters.length, syncSceneForBox]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const openLetterById = async (id: string) => {
-    if (!sceneRef.current?.isBoxOpen()) {
-      sceneRef.current?.setBoxOpen(true);
-    }
-    const resp = await fetch(`/api/admin/letters/${encodeURIComponent(id)}`);
-    if (!resp.ok) return;
-    const { letter }: { letter: FullLetter } = await resp.json();
-    setSelectedLetter(letter);
-    sceneRef.current?.setHighlightedLetter(letter.id);
-    sfx.paperRustle(0.3, 0.09);
-    if (!letter.isRead) {
-      await toggleReadState(letter, true, false);
+    try {
+      if (!sceneRef.current?.isBoxOpen()) {
+        sceneRef.current?.setBoxOpen(true);
+      }
+      const resp = await fetch(`/api/admin/letters/${encodeURIComponent(id)}`);
+      if (!resp.ok) {
+        showToast("Could not open this letter.");
+        return;
+      }
+      const { letter }: { letter: FullLetter } = await resp.json();
+      setSelectedLetter(letter);
+      sceneRef.current?.setHighlightedLetter(letter.id);
+      sfx.paperRustle(0.3, 0.09);
+      if (!letter.isRead) {
+        await toggleReadState(letter, true, false);
+      }
+    } catch {
+      showToast("Error reading letter.");
     }
   };
 
   const toggleReadState = async (letter: FullLetter, readValue: boolean, notify = true) => {
-    const resp = await fetch(`/api/admin/letters/${encodeURIComponent(letter.id)}/read`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ isRead: readValue }),
-    });
-    if (!resp.ok) return;
-    const { letter: updated }: { letter: FullLetter } = await resp.json();
-    setSelectedLetter((cur) => (cur?.id === updated.id ? updated : cur));
-    await fetchOverview();
-    if (notify) showToast(readValue ? "Marked as read." : "Marked as unread.");
+    try {
+      const resp = await fetch(`/api/admin/letters/${encodeURIComponent(letter.id)}/read`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ isRead: readValue }),
+      });
+      if (!resp.ok) {
+        showToast("Could not update read status.");
+        return;
+      }
+      const { letter: updated }: { letter: FullLetter } = await resp.json();
+      setSelectedLetter((cur) => (cur?.id === updated.id ? updated : cur));
+      await fetchOverview();
+      if (notify) showToast(readValue ? "Marked as read." : "Marked as unread.");
+    } catch {
+      showToast("Network error.");
+    }
   };
 
   const deleteLetter = async (letter: FullLetter) => {
     if (!window.confirm(`Permanently delete this letter from ${letter.senderName}?`)) return;
-    const resp = await fetch(`/api/admin/letters/${encodeURIComponent(letter.id)}`, { method: "DELETE" });
-    if (!resp.ok) return;
-    sceneRef.current?.removeLetter(letter.id);
-    if (selectedLetter?.id === letter.id) setSelectedLetter(null);
-    await fetchOverview();
-    showToast("Letter deleted.");
+    try {
+      const resp = await fetch(`/api/admin/letters/${encodeURIComponent(letter.id)}`, { method: "DELETE" });
+      if (!resp.ok) {
+        showToast("Failed to delete letter.");
+        return;
+      }
+      sceneRef.current?.removeLetter(letter.id);
+      if (selectedLetter?.id === letter.id) setSelectedLetter(null);
+      await fetchOverview();
+      showToast("Letter deleted.");
+    } catch {
+      showToast("Network error.");
+    }
   };
 
-  const togglePublicUnlockForBox = async (box: BoxSummary) => {
-    const nextUnlockAt = box.isUnlockedForPublic
-      ? "2026-12-31T18:30:00.000Z" // Re-seal until Jan 1, 2027 00:00 IST
-      : new Date(Date.now() - 60_000).toISOString(); // Unlock immediately for everyone
-    const resp = await fetch(`/api/admin/boxes/${encodeURIComponent(box.slug)}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ unlockAt: nextUnlockAt }),
-    });
-    if (resp.ok) {
+  const togglePublicReveal = async (box: BoxSummary) => {
+    try {
+      const resp = await fetch(`/api/admin/boxes/${encodeURIComponent(box.slug)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ revealPubliclyOnUnlock: !box.revealPubliclyOnUnlock }),
+      });
+      if (!resp.ok) {
+        showToast("Failed to update privacy mode.");
+        return;
+      }
       await fetchOverview();
       showToast(
-        box.isUnlockedForPublic
-          ? `"${box.title}" re-sealed until Jan 1, 2027.`
-          : `"${box.title}" unlocked for everyone!`,
+        box.revealPubliclyOnUnlock
+          ? `"${box.title}" set to Private (Owner Key required).`
+          : `"${box.title}" set to Public reveal on unlock.`,
       );
+    } catch {
+      showToast("Network error.");
+    }
+  };
+
+  const toggleUnlockTime = async (box: BoxSummary) => {
+    try {
+      const nextUnlockAt = box.timeReached
+        ? "2026-12-31T18:30:00.000Z"
+        : new Date(Date.now() - 60_000).toISOString();
+      const resp = await fetch(`/api/admin/boxes/${encodeURIComponent(box.slug)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ unlockAt: nextUnlockAt }),
+      });
+      if (!resp.ok) {
+        showToast("Failed to update unlock schedule.");
+        return;
+      }
+      await fetchOverview();
+      showToast(
+        box.timeReached
+          ? `"${box.title}" re-sealed until Jan 1, 2027.`
+          : `"${box.title}" unlock time opened now.`,
+      );
+    } catch {
+      showToast("Network error.");
+    }
+  };
+
+  const handleResetOwnerKey = async (box: BoxSummary) => {
+    if (!window.confirm(`Generate a new Secret Owner Key for "${box.title}"? The previous key will stop working.`)) return;
+    try {
+      const resp = await fetch(`/api/admin/boxes/${encodeURIComponent(box.slug)}/reset-owner-key`, {
+        method: "POST",
+      });
+      if (!resp.ok) {
+        showToast("Could not reset Owner Key.");
+        return;
+      }
+      const data = await resp.json();
+      setResetKeyResult({ slug: box.slug, key: data.newOwnerKey });
+      await fetchOverview();
+      showToast(`Generated new Owner Key for "${box.title}"!`);
+    } catch {
+      showToast("Network error.");
     }
   };
 
   const deleteBox = async (box: BoxSummary) => {
     if (box.slug === "main") return;
     if (!window.confirm(`Delete "${box.title}" and all ${box.letterCount} letters inside it?`)) return;
-    const resp = await fetch(`/api/admin/boxes/${encodeURIComponent(box.slug)}`, { method: "DELETE" });
-    if (resp.ok) {
+    try {
+      const resp = await fetch(`/api/admin/boxes/${encodeURIComponent(box.slug)}`, { method: "DELETE" });
+      if (!resp.ok) {
+        showToast("Failed to delete box.");
+        return;
+      }
       if (selectedBoxSlug === box.slug) setSelectedBoxSlug("all");
       await fetchOverview();
       showToast(`Deleted "${box.title}".`);
+    } catch {
+      showToast("Network error.");
     }
   };
 
@@ -298,19 +387,23 @@ export function AdminDashboardPage({ onNavigatePublic }: AdminDashboardPageProps
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setPwMsg(null);
-    const resp = await fetch("/api/admin/change-password", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ currentPassword: currentPw, newPassword: newPw }),
-    });
-    const data = await resp.json();
-    if (!resp.ok) {
-      setPwMsg({ ok: false, text: data.error || "Failed to update password." });
-      return;
+    try {
+      const resp = await fetch("/api/admin/change-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ currentPassword: currentPw, newPassword: newPw }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        setPwMsg({ ok: false, text: data.error || "Failed to update password." });
+        return;
+      }
+      setCurrentPw("");
+      setNewPw("");
+      setPwMsg({ ok: true, text: "Admin password updated!" });
+    } catch {
+      setPwMsg({ ok: false, text: "Network error." });
     }
-    setCurrentPw("");
-    setNewPw("");
-    setPwMsg({ ok: true, text: "Admin password updated!" });
   };
 
   const handleExportAll = () => {
@@ -321,6 +414,7 @@ export function AdminDashboardPage({ onNavigatePublic }: AdminDashboardPageProps
     a.download = `postbox-admin-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
+    showToast("Backup JSON downloaded.");
   };
 
   const filteredLetters = useMemo(() => {
@@ -342,7 +436,7 @@ export function AdminDashboardPage({ onNavigatePublic }: AdminDashboardPageProps
   if (!authChecked) {
     return (
       <div className="admin-login-screen">
-        <div className="loading-emblem">POST BOX · Admin Vault</div>
+        <div className="loading-emblem">Open On 2027 · Admin Vault</div>
       </div>
     );
   }
@@ -359,7 +453,7 @@ export function AdminDashboardPage({ onNavigatePublic }: AdminDashboardPageProps
           </div>
           <h1>Admin Vault Login</h1>
           <p className="login-subtitle">
-            Private control center to unlock letters before Jan 1, 2027, manage shared boxes, and monitor visitor access.
+            Private control center to inspect all boxes, read letters early, reset Owner Keys, and monitor visitor access.
           </p>
           <form onSubmit={handleLogin} className="login-form">
             <label htmlFor="admin-pw">Admin Password</label>
@@ -388,9 +482,6 @@ export function AdminDashboardPage({ onNavigatePublic }: AdminDashboardPageProps
               <span>{loggingIn ? "Unlocking…" : "Enter Admin Dashboard"}</span>
             </button>
           </form>
-          <p className="login-footnote">
-            Default local password: <code>postbox2027</code> (set <code>ADMIN_PASSWORD</code> on Vercel).
-          </p>
         </div>
       </div>
     );
@@ -398,7 +489,6 @@ export function AdminDashboardPage({ onNavigatePublic }: AdminDashboardPageProps
 
   return (
     <div className="admin-layout">
-      {/* Left/Center 3D Transparent Post Box */}
       <div className="admin-stage-wrap">
         <div ref={containerRef} className="admin-canvas-stage" />
 
@@ -435,7 +525,7 @@ export function AdminDashboardPage({ onNavigatePublic }: AdminDashboardPageProps
             </button>
             <a href="/" target="_blank" rel="noreferrer" className="icon-pill public-link-pill" style={{ textDecoration: "none" }}>
               <ExternalLink size={14} />
-              <span>Preview User View</span>
+              <span>User View</span>
             </a>
           </div>
         </div>
@@ -458,7 +548,7 @@ export function AdminDashboardPage({ onNavigatePublic }: AdminDashboardPageProps
             <span>{boxOpen ? "Close & Lock Post Box" : "Unlock & Open Post Box"}</span>
           </button>
           <p className="admin-door-hint">
-            Viewing 3D jar: <strong>{selectedBoxSlug === "all" ? "main" : selectedBoxSlug}</strong> · Admin can inspect all letters before Jan 1, 2027.
+            Viewing 3D jar: <strong>{selectedBoxSlug === "all" ? "main" : selectedBoxSlug}</strong> · Tap any letter to inspect.
           </p>
         </div>
 
@@ -478,15 +568,23 @@ export function AdminDashboardPage({ onNavigatePublic }: AdminDashboardPageProps
         )}
       </div>
 
-      {/* Right Sidebar: Inbox / Boxes / Visitor Activity */}
       <aside className="admin-sidebar">
         <div className="sidebar-header">
           <div>
             <h2>Admin Control</h2>
-            <p>POST BOX · Private Monitoring</p>
+            <p>Open On 2027 · Private Vault</p>
           </div>
           <div className="sidebar-header-icons">
-            <button type="button" className="icon-btn-sm" onClick={fetchOverview} title="Refresh data" aria-label="Refresh">
+            <button
+              type="button"
+              className="icon-btn-sm"
+              onClick={async () => {
+                await fetchOverview();
+                showToast("Synced latest data.");
+              }}
+              title="Refresh data"
+              aria-label="Refresh"
+            >
               <RotateCcw size={15} />
             </button>
             <button type="button" className="icon-btn-sm" onClick={handleExportAll} title="Export JSON backup" aria-label="Export">
@@ -559,7 +657,28 @@ export function AdminDashboardPage({ onNavigatePublic }: AdminDashboardPageProps
           </form>
         )}
 
-        {/* Sidebar Navigation Tabs */}
+        {resetKeyResult && (
+          <div className="settings-drawer" style={{ background: "#fffaf0" }}>
+            <h3>New Owner Key for #{resetKeyResult.slug}</h3>
+            <div className="copy-link-row">
+              <input type="text" readOnly value={resetKeyResult.key} className="owner-key-value" />
+              <button
+                type="button"
+                className="btn-primary btn-sm"
+                onClick={() => {
+                  navigator.clipboard?.writeText(resetKeyResult.key);
+                  showToast("Copied new Owner Key!");
+                }}
+              >
+                <Copy size={12} /> Copy
+              </button>
+            </div>
+            <button type="button" className="btn-ghost-sm" onClick={() => setResetKeyResult(null)}>
+              Done
+            </button>
+          </div>
+        )}
+
         <div className="admin-nav-tabs">
           <button type="button" className={`admin-nav-tab ${tab === "inbox" ? "active" : ""}`} onClick={() => setTab("inbox")}>
             <Mail size={13} /> Inbox
@@ -614,7 +733,7 @@ export function AdminDashboardPage({ onNavigatePublic }: AdminDashboardPageProps
               {filteredLetters.length === 0 ? (
                 <div className="inbox-empty">
                   <Mail size={26} />
-                  <p>No letters yet. Drop one from the public view!</p>
+                  <p>No letters found for this filter.</p>
                 </div>
               ) : (
                 filteredLetters.map((letter) => {
@@ -660,10 +779,12 @@ export function AdminDashboardPage({ onNavigatePublic }: AdminDashboardPageProps
                   <div className="box-admin-top">
                     <div>
                       <strong>{b.title}</strong>
-                      <span className="box-admin-slug">/{b.slug === "main" ? "" : `b/${b.slug}`} · ref: {b.refCode}</span>
+                      <span className="box-admin-slug">
+                        /{b.slug === "main" ? "" : `b/${b.slug}`} · Key: {b.ownerKeyHint || "Admin"}
+                      </span>
                     </div>
-                    <span className={`box-status-badge ${b.isUnlockedForPublic ? "open" : "sealed"}`}>
-                      {b.isUnlockedForPublic ? "Open" : "Sealed"}
+                    <span className={`box-status-badge ${b.timeReached ? "open" : "sealed"}`}>
+                      {b.revealPubliclyOnUnlock ? "Public" : "Key Private"}
                     </span>
                   </div>
                   <div className="box-admin-metrics">
@@ -682,11 +803,18 @@ export function AdminDashboardPage({ onNavigatePublic }: AdminDashboardPageProps
                         showToast(`Copied link for "${b.title}"`);
                       }}
                     >
-                      <Copy size={12} /> Copy
+                      <Copy size={12} /> Link
                     </button>
-                    <button type="button" className="btn-ghost-sm" onClick={() => togglePublicUnlockForBox(b)}>
-                      {b.isUnlockedForPublic ? <Lock size={12} /> : <LockOpen size={12} />}
-                      {b.isUnlockedForPublic ? "Re-seal" : "Unlock Now"}
+                    <button type="button" className="btn-ghost-sm" onClick={() => handleResetOwnerKey(b)}>
+                      <KeyRound size={12} /> New Key
+                    </button>
+                    <button type="button" className="btn-ghost-sm" onClick={() => toggleUnlockTime(b)}>
+                      {b.timeReached ? <Lock size={12} /> : <LockOpen size={12} />}
+                      {b.timeReached ? "Re-seal" : "Open Time"}
+                    </button>
+                    <button type="button" className="btn-ghost-sm" onClick={() => togglePublicReveal(b)}>
+                      <Globe size={12} />
+                      {b.revealPubliclyOnUnlock ? "Make Private" : "Make Public"}
                     </button>
                     <button
                       type="button"
@@ -696,10 +824,10 @@ export function AdminDashboardPage({ onNavigatePublic }: AdminDashboardPageProps
                         setTab("inbox");
                       }}
                     >
-                      View
+                      Inbox
                     </button>
                     {b.slug !== "main" && (
-                      <button type="button" className="btn-ghost-sm danger" onClick={() => deleteBox(b)}>
+                      <button type="button" className="btn-ghost-sm danger" onClick={() => deleteBox(b)} title="Delete box">
                         <Trash2 size={12} />
                       </button>
                     )}

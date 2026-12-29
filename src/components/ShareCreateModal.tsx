@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, Copy, ExternalLink, PlusCircle, Share2, X } from "lucide-react";
+import { Check, Copy, ExternalLink, KeyRound, Lock, PlusCircle, Share2, X } from "lucide-react";
 import type { BoxInfo } from "../types";
 
 interface ShareCreateModalProps {
@@ -11,17 +11,22 @@ interface ShareCreateModalProps {
 
 export function ShareCreateModal({ currentBox, onClose, onOpenBox, onShared }: ShareCreateModalProps) {
   const [tab, setTab] = useState<"share" | "create">("share");
-  const [copied, setCopied] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
+  const [copiedKey, setCopiedKey] = useState(false);
 
-  // Create box form — posting has NO closing deadline; sharply unlocks Jan 1, 2027 00:00 IST!
   const [title, setTitle] = useState("");
   const [creatorName, setCreatorName] = useState("");
+  const [customOwnerKey, setCustomOwnerKey] = useState("");
   const [greeting, setGreeting] = useState(
-    "Write or draw anytime — no closing deadline! Opens sharply on January 1, 2027.",
+    "Drop a sealed letter or colorful drawing anytime! Only I can open it with my secret key on Jan 1, 2027.",
   );
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [createdResult, setCreatedResult] = useState<{ box: BoxInfo; shareUrl: string } | null>(null);
+  const [createdResult, setCreatedResult] = useState<{
+    box: BoxInfo;
+    shareUrl: string;
+    ownerKey: string;
+  } | null>(null);
 
   const origin = typeof window !== "undefined" ? window.location.origin : "";
   const shareUrl =
@@ -29,21 +34,25 @@ export function ShareCreateModal({ currentBox, onClose, onOpenBox, onShared }: S
       ? `${origin}/?ref=${currentBox.refCode}`
       : `${origin}/b/${currentBox.slug}?ref=${currentBox.refCode}`;
 
-  const copyLink = async (url: string, label: string) => {
+  const copyText = async (text: string, type: "url" | "key", label?: string) => {
     try {
-      await navigator.clipboard.writeText(url);
-      setCopied(true);
-      onShared?.(label);
-      window.setTimeout(() => setCopied(false), 2200);
+      await navigator.clipboard.writeText(text);
+      if (type === "url") {
+        setCopiedUrl(true);
+        onShared?.(label || "link");
+        window.setTimeout(() => setCopiedUrl(false), 2200);
+      } else {
+        setCopiedKey(true);
+        window.setTimeout(() => setCopiedKey(false), 2200);
+      }
     } catch {
-      // fallback prompt
-      window.prompt("Copy this link:", url);
+      window.prompt("Copy this:", text);
     }
   };
 
   const shareWhatsApp = (url: string, boxTitle: string) => {
     const text = encodeURIComponent(
-      `Drop a sealed letter or colorful drawing in "${boxTitle}"! It unlocks on Jan 1, 2027: ${url}`,
+      `Drop a sealed letter or colorful drawing inside "${boxTitle}"! Private & locked until Jan 1, 2027: ${url}`,
     );
     window.open(`https://wa.me/?text=${text}`, "_blank", "noopener,noreferrer");
     onShared?.("WhatsApp share");
@@ -54,7 +63,7 @@ export function ShareCreateModal({ currentBox, onClose, onOpenBox, onShared }: S
       try {
         await navigator.share({
           title: boxTitle,
-          text: `Write a New Year 2027 wish and seal it inside "${boxTitle}"!`,
+          text: `Write a private wish for 2027 inside "${boxTitle}"!`,
           url,
         });
         onShared?.("Native share");
@@ -62,7 +71,7 @@ export function ShareCreateModal({ currentBox, onClose, onOpenBox, onShared }: S
         // cancelled
       }
     } else {
-      copyLink(url, "Link copied");
+      copyText(url, "url", "Link copied");
     }
   };
 
@@ -71,7 +80,6 @@ export function ShareCreateModal({ currentBox, onClose, onOpenBox, onShared }: S
     setError(null);
     setCreating(true);
     try {
-      const unlockIso = "2026-12-31T18:30:00.000Z"; // Jan 1, 2027 00:00:00 IST sharply!
       const resp = await fetch("/api/boxes", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -79,7 +87,8 @@ export function ShareCreateModal({ currentBox, onClose, onOpenBox, onShared }: S
           title,
           creatorName: creatorName.trim() || "Friend",
           greeting,
-          unlockAt: unlockIso,
+          customOwnerKey: customOwnerKey.trim() || undefined,
+          unlockAt: "2026-12-31T18:30:00.000Z", // Jan 1, 2027 12:00 AM IST sharply!
         }),
       });
       const data = await resp.json();
@@ -88,7 +97,7 @@ export function ShareCreateModal({ currentBox, onClose, onOpenBox, onShared }: S
         return;
       }
       const newUrl = `${origin}${data.sharePath}`;
-      setCreatedResult({ box: data.box, shareUrl: newUrl });
+      setCreatedResult({ box: data.box, shareUrl: newUrl, ownerKey: data.ownerKey });
     } catch {
       setError("Network error. Please try again.");
     } finally {
@@ -98,11 +107,11 @@ export function ShareCreateModal({ currentBox, onClose, onOpenBox, onShared }: S
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="share-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Share or create post box">
+      <div className="share-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Share or create private post box">
         <header className="share-modal-head">
           <div>
-            <h2>Share &amp; Create Post Box</h2>
-            <p>Let friends drop wishes &amp; drawings — unlocks together on Jan 1, 2027</p>
+            <h2>Share &amp; Create Private Box</h2>
+            <p>Only the box creator with the Secret Key can unlock &amp; read</p>
           </div>
           <button type="button" className="reader-close" onClick={onClose} aria-label="Close modal">
             <X size={16} />
@@ -122,7 +131,7 @@ export function ShareCreateModal({ currentBox, onClose, onOpenBox, onShared }: S
             className={`stamp-tab ${tab === "create" ? "active" : ""}`}
             onClick={() => setTab("create")}
           >
-            <PlusCircle size={13} /> Create Your Own Box
+            <PlusCircle size={13} /> Create My Own Box
           </button>
         </div>
 
@@ -131,21 +140,22 @@ export function ShareCreateModal({ currentBox, onClose, onOpenBox, onShared }: S
             <div className="share-box-badge">
               <strong>{currentBox.title}</strong>
               <span>
-                Unlocks{" "}
-                {new Date(currentBox.unlockAt).toLocaleString("en-IN", {
-                  dateStyle: "medium",
-                  timeStyle: "short",
-                })}
+                <Lock size={11} style={{ display: "inline", verticalAlign: "-1px", marginRight: 4 }} />
+                Private · No closing date to send · Opens Jan 1, 2027 (Owner Key only)
               </span>
             </div>
 
             <label className="stamp-field">
-              <span>Shareable Referral Link</span>
+              <span>Shareable Link (for friends to drop letters)</span>
               <div className="copy-link-row">
                 <input type="text" readOnly value={shareUrl} onFocus={(e) => e.target.select()} />
-                <button type="button" className="btn-primary btn-sm" onClick={() => copyLink(shareUrl, currentBox.refCode)}>
-                  {copied ? <Check size={14} /> : <Copy size={14} />}
-                  <span>{copied ? "Copied" : "Copy"}</span>
+                <button
+                  type="button"
+                  className="btn-primary btn-sm"
+                  onClick={() => copyText(shareUrl, "url", currentBox.refCode)}
+                >
+                  {copiedUrl ? <Check size={14} /> : <Copy size={14} />}
+                  <span>{copiedUrl ? "Copied" : "Copy"}</span>
                 </button>
               </div>
             </label>
@@ -167,28 +177,57 @@ export function ShareCreateModal({ currentBox, onClose, onOpenBox, onShared }: S
               </button>
             </div>
 
-            <p className="share-note">
-              Friends can keep sending letters &amp; drawings anytime. Messages stay sealed inside the glass box
-              until the unlock time, then everyone with this link can open and read them together.
-            </p>
+            <div className="rule-callout">
+              <strong>Privacy Rule:</strong> Anyone who opens this link can drop letters &amp; drawings inside and
+              see only what <em>they</em> personally sent. Nobody else can open the box or read others' messages —
+              only the creator with the Secret Owner Key can unlock it on Jan 1, 2027!
+            </div>
           </div>
         ) : createdResult ? (
           <div className="share-body">
             <div className="created-banner">
-              <strong>Your Post Box is Ready!</strong>
-              <p>Share this link with friends &amp; family so they can drop letters inside.</p>
+              <strong>Your Private Post Box is Ready!</strong>
+              <p>Save your Secret Owner Key right now — it is shown only once!</p>
             </div>
-            <div className="copy-link-row">
-              <input type="text" readOnly value={createdResult.shareUrl} />
-              <button
-                type="button"
-                className="btn-primary btn-sm"
-                onClick={() => copyLink(createdResult.shareUrl, createdResult.box.refCode)}
-              >
-                {copied ? <Check size={14} /> : <Copy size={14} />}
-                <span>{copied ? "Copied" : "Copy"}</span>
-              </button>
+
+            <div className="owner-key-card">
+              <span className="owner-key-label">
+                <KeyRound size={13} /> YOUR SECRET OWNER KEY (Do NOT share!)
+              </span>
+              <div className="copy-link-row">
+                <input
+                  type="text"
+                  readOnly
+                  value={createdResult.ownerKey}
+                  className="owner-key-value"
+                  onFocus={(e) => e.target.select()}
+                />
+                <button
+                  type="button"
+                  className="btn-primary btn-sm"
+                  onClick={() => copyText(createdResult.ownerKey, "key")}
+                >
+                  {copiedKey ? <Check size={14} /> : <Copy size={14} />}
+                  <span>{copiedKey ? "Saved" : "Copy Key"}</span>
+                </button>
+              </div>
             </div>
+
+            <label className="stamp-field">
+              <span>Share Link (send this to friends)</span>
+              <div className="copy-link-row">
+                <input type="text" readOnly value={createdResult.shareUrl} />
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  onClick={() => copyText(createdResult.shareUrl, "url", createdResult.box.refCode)}
+                >
+                  {copiedUrl ? <Check size={14} /> : <Copy size={14} />}
+                  <span>{copiedUrl ? "Copied" : "Copy"}</span>
+                </button>
+              </div>
+            </label>
+
             <div className="share-actions-row">
               <button
                 type="button"
@@ -219,22 +258,30 @@ export function ShareCreateModal({ currentBox, onClose, onOpenBox, onShared }: S
                 required
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g., Priya's 2027 Wish Box"
+                placeholder="e.g., Priya's 2027 Secret Box"
               />
             </label>
-            <label className="stamp-field">
-              <span>Your Name</span>
-              <input
-                type="text"
-                maxLength={40}
-                value={creatorName}
-                onChange={(e) => setCreatorName(e.target.value)}
-                placeholder="Optional"
-              />
-            </label>
-            <div className="share-box-badge">
-              <strong>Locked until Jan 1, 2027 · 12:00 AM IST</strong>
-              <span>Posting stays open forever (no closing limit). Reading unlocks sharply on New Year!</span>
+            <div className="stamp-field-row">
+              <label className="stamp-field">
+                <span>Your Name</span>
+                <input
+                  type="text"
+                  maxLength={40}
+                  value={creatorName}
+                  onChange={(e) => setCreatorName(e.target.value)}
+                  placeholder="Optional"
+                />
+              </label>
+              <label className="stamp-field">
+                <span>Custom Secret Key (optional)</span>
+                <input
+                  type="text"
+                  maxLength={32}
+                  value={customOwnerKey}
+                  onChange={(e) => setCustomOwnerKey(e.target.value)}
+                  placeholder="Auto-generate"
+                />
+              </label>
             </div>
             <label className="stamp-field">
               <span>Greeting Note</span>
@@ -246,10 +293,14 @@ export function ShareCreateModal({ currentBox, onClose, onOpenBox, onShared }: S
                 className="share-greeting-input"
               />
             </label>
+            <div className="rule-callout">
+              You'll get a unique <strong>Secret Owner Key</strong>. Only YOU can unlock &amp; read messages on
+              <strong> Jan 1, 2027 · 12:00 AM IST</strong>. Posting stays open forever with no deadline!
+            </div>
             {error && <p className="stamp-error">{error}</p>}
             <button type="submit" className="btn-primary" disabled={creating}>
               <PlusCircle size={15} />
-              <span>{creating ? "Creating…" : "Create Shareable Post Box"}</span>
+              <span>{creating ? "Creating…" : "Create Private Post Box"}</span>
             </button>
           </form>
         )}

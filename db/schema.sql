@@ -1,4 +1,4 @@
--- PostgreSQL schema for Post Box · அஞ்சல் பெட்டி
+-- PostgreSQL schema for Open On 2027 · அஞ்சல் பெட்டி
 -- Compatible with Supabase, Neon, and Vercel Postgres.
 
 CREATE TABLE IF NOT EXISTS app_config (
@@ -13,12 +13,20 @@ CREATE TABLE IF NOT EXISTS boxes (
   creator_name TEXT NOT NULL DEFAULT 'Host',
   greeting TEXT NOT NULL DEFAULT '',
   ref_code TEXT NOT NULL,
+  owner_key_salt TEXT,
+  owner_key_hash TEXT,
+  owner_key_hint TEXT,
   unlock_at TIMESTAMPTZ NOT NULL,
-  reveal_publicly BOOLEAN NOT NULL DEFAULT TRUE,
+  reveal_publicly BOOLEAN NOT NULL DEFAULT FALSE,
   views_count INTEGER NOT NULL DEFAULT 0,
   shares_count INTEGER NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Safe idempotent migration for existing databases:
+ALTER TABLE boxes ADD COLUMN IF NOT EXISTS owner_key_salt TEXT;
+ALTER TABLE boxes ADD COLUMN IF NOT EXISTS owner_key_hash TEXT;
+ALTER TABLE boxes ADD COLUMN IF NOT EXISTS owner_key_hint TEXT;
 
 CREATE TABLE IF NOT EXISTS letters (
   id TEXT PRIMARY KEY,

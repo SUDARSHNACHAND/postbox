@@ -244,3 +244,43 @@ export function buildCrayonHolder(): THREE.Group {
 
   return holder;
 }
+
+/** Realistic 3D white/crimson vinyl eraser block (origin at bottom rubbing edge) */
+export function buildVinylEraser(): THREE.Group {
+  const group = new THREE.Group();
+  group.name = "vinyl-eraser";
+
+  const rubberMat = new THREE.MeshStandardMaterial({
+    color: 0xf7f2e8,
+    roughness: 0.88,
+    metalness: 0.0,
+  });
+  const sleeveRed = new THREE.MeshStandardMaterial({
+    color: 0xc42d1e,
+    roughness: 0.72,
+    metalness: 0.04,
+  });
+  const sleeveBlue = new THREE.MeshStandardMaterial({
+    color: 0x1d4f91,
+    roughness: 0.72,
+    metalness: 0.04,
+  });
+
+  // White rubber body protruding from sleeve
+  const rubber = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.36, 0.095), rubberMat);
+  rubber.position.set(0, 0.18, 0);
+  rubber.castShadow = true;
+  group.add(rubber);
+
+  // Paper sleeve covering upper half
+  const sleeve = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.24, 0.104), sleeveBlue);
+  sleeve.position.set(0, 0.28, 0);
+  sleeve.castShadow = true;
+  group.add(sleeve);
+
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.192, 0.055, 0.106), sleeveRed);
+  stripe.position.set(0, 0.19, 0);
+  group.add(stripe);
+
+  return group;
+}

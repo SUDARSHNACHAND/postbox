@@ -8,10 +8,13 @@ import {
   Eraser,
   Feather,
   FoldVertical,
+  KeyRound,
   Keyboard,
   Lock,
   LockOpen,
+  MailCheck,
   MailOpen,
+  Music,
   Palette,
   PenTool,
   Plus,
@@ -31,6 +34,7 @@ import { LetterReaderModal } from "../components/LetterReaderModal";
 import { getStampDataUrl } from "../stamps/stamps";
 import type { AppPhase, BoxInfo, DrawTool, PublicEnvelope, StampSpec } from "../types";
 import { sfx } from "../audio/sfx";
+import { bgm } from "../audio/bgm";
 
 const INK_OPTIONS = [
   { hex: "#1a2847", name: "Midnight Blue" },
@@ -51,13 +55,21 @@ const PAPER_OPTIONS = [
   { hex: "#ffffff", name: "Crisp White" },
 ];
 
+interface LocalSentReceipt {
+  id: string;
+  pageCount: number;
+  stamp: StampSpec;
+  createdAt: string;
+  preview: string;
+}
+
 interface PublicPostboxPageProps {
   boxSlug: string;
   onNavigateBox: (slug: string) => void;
 }
 
 function formatCountdown(msLeft: number): string {
-  if (msLeft <= 0) return "Unlocked!";
+  if (msLeft <= 0) return "Jan 1, 2027!";
   const totalSec = Math.floor(msLeft / 1000);
   const d = Math.floor(totalSec / 86400);
   const h = Math.floor((totalSec % 86400) / 3600);
@@ -67,6 +79,24 @@ function formatCountdown(msLeft: number): string {
   return `${d}d ${pad(h)}h ${pad(m)}m ${pad(s)}s`;
 }
 
+function loadSentReceipts(slug: string): LocalSentReceipt[] {
+  try {
+    const raw = localStorage.getItem(`pb_sent_${slug}`);
+    return raw ? JSON.parse(raw) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveSentReceipt(slug: string, receipt: LocalSentReceipt) {
+  try {
+    const list = [receipt, ...loadSentReceipts(slug)].slice(0, 30);
+    localStorage.setItem(`pb_sent_${slug}`, JSON.stringify(list));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const sceneRef = useRef<PostboxScene | null>(null);
@@ -74,19 +104,23 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
   const isPostingLocalRef = useRef(false);
   const localPostedIdsRef = useRef<Set<string>>(new Set());
   const toastTimerRef = useRef<number | null>(null);
-  const clockOffsetRef = useRef(0); // serverNow - clientNow
+  const clockOffsetRef = useRef(0);
+  const bgmAutoStartedRef = useRef(false);
 
   const [boxInfo, setBoxInfo] = useState<BoxInfo | null>(null);
   const [notFound, setNotFound] = useState(false);
+  const [timeReached, setTimeReached] = useState(false);
   const [isUnlocked, setIsUnlocked] = useState(false);
   const [boxDoorOpen, setBoxDoorOpen] = useState(false);
   const [countdownText, setCountdownText] = useState("");
   const [letters, setLetters] = useState<PublicEnvelope[]>([]);
   const [loading, setLoading] = useState(true);
   const [muted, setMuted] = useState(false);
+  const [musicOn, setMusicOn] = useState(false);
   const [phase, setPhase] = useState<AppPhase>("idle");
+  const [kbInsetPx, setKbInsetPx] = useState(0);
 
-  // Multi-page writing & drawing state
+  // Writing & drawing state
   const [pages, setPages] = useState<string[]>([""]);
   const [drawFlags, setDrawFlags] = useState<boolean[]>([false]);
   const [activePage, setActivePage] = useState(0);
@@ -99,7 +133,15 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
   const [pageOverflow, setPageOverflow] = useState(false);
   const [selectedStamp, setSelectedStamp] = useState<StampSpec | null>(null);
 
+  // Modals & receipts
   const [showShareModal, setShowShareModal] = useState(false);
+  const [showOwnerKeyModal, setShowOwnerKeyModal] = useState(false);
+  const [ownerKeyInput, setOwnerKeyInput] = useState("");
+  const [ownerKeyMsg, setOwnerKeyMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [unlockingKey, setUnlockingKey] = useState(false);
+
+  const [sentReceipts, setSentReceipts] = useState<LocalSentReceipt[]>(() => loadSentReceipts(boxSlug));
+  const [showSentDrawer, setShowSentDrawer] = useState(false);
   const [showUnlockedTray, setShowUnlockedTray] = useState(false);
   const [readingLetter, setReadingLetter] = useState<PublicEnvelope | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -110,11 +152,19 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
     return p.get("ref") || undefined;
   }, [boxSlug]);
 
-  const showToast = useCallback((kind: "lock" | "info" | "success" | "error", text: string, ms = 4200) => {
+  const showToast = useCallback((kind: "lock" | "info" | "success" | "error", text: string, ms = 4400) => {
     setToast({ kind, text });
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), ms);
   }, []);
+
+  const ensureBgmOnce = useCallback(() => {
+    sfx.unlock();
+    if (!bgmAutoStartedRef.current && !muted) {
+      bgmAutoStartedRef.current = true;
+      if (bgm.start()) setMusicOn(true);
+    }
+  }, [muted]);
 
   const trackSilent = useCallback(
     (event: string, detail?: string) => {
@@ -127,29 +177,36 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
     [boxSlug, refCodeParam],
   );
 
-  // Live countdown ticker synced with server clock!
+  // Mobile virtual keyboard detection via visualViewport — keeps pen & paper 100% visible above keyboard!
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const onResize = () => {
+      const inset = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+      setKbInsetPx(inset);
+      sceneRef.current?.setKeyboardInset(inset);
+    };
+    vv.addEventListener("resize", onResize);
+    vv.addEventListener("scroll", onResize);
+    return () => {
+      vv.removeEventListener("resize", onResize);
+      vv.removeEventListener("scroll", onResize);
+    };
+  }, []);
+
+  useEffect(() => {
+    setSentReceipts(loadSentReceipts(boxSlug));
+  }, [boxSlug]);
+
+  // Live countdown ticker synced with server clock
   useEffect(() => {
     if (!boxInfo) return;
     const tick = () => {
       const serverNow = Date.now() + clockOffsetRef.current;
       const msLeft = Date.parse(boxInfo.unlockAt) - serverNow;
       if (msLeft <= 0) {
-        setCountdownText("Unlocked!");
-        if (!isUnlocked && boxInfo.revealPubliclyOnUnlock) {
-          // Time just hit Jan 1, 2027 00:00 IST — refresh to pull full letters from server!
-          fetch(`/api/boxes/${encodeURIComponent(boxSlug)}?silent=1`)
-            .then((r) => r.json())
-            .then((d) => {
-              if (d.isUnlocked) {
-                setIsUnlocked(true);
-                setLetters(d.letters || []);
-                sceneRef.current?.setPublicUnlockAllowed(true);
-                showToast("success", "Happy New Year 2027! The post box is now unlocked — open & read!");
-                sfx.chime();
-              }
-            })
-            .catch(() => {});
-        }
+        setTimeReached(true);
+        setCountdownText("Jan 1, 2027!");
       } else {
         setCountdownText(formatCountdown(msLeft));
       }
@@ -157,9 +214,9 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
     tick();
     const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);
-  }, [boxInfo, isUnlocked, boxSlug, showToast]);
+  }, [boxInfo]);
 
-  // Boot 3D scene & fetch this box's real contents (0 letters when empty!)
+  // Boot 3D scene & fetch box contents (0 letters when empty!)
   useEffect(() => {
     let active = true;
     let scene: PostboxScene | null = null;
@@ -177,6 +234,7 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
       let fetchedBox: BoxInfo | null = null;
       let fetchedLetters: PublicEnvelope[] = [];
       let unlocked = false;
+      let reached = false;
 
       try {
         const qs = refCodeParam ? `?ref=${encodeURIComponent(refCodeParam)}` : "";
@@ -193,6 +251,7 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
           fetchedBox = data.box;
           fetchedLetters = Array.isArray(data.letters) ? data.letters : [];
           unlocked = Boolean(data.isUnlocked);
+          reached = Boolean(data.timeReached);
           if (data.serverNow) {
             clockOffsetRef.current = Date.parse(data.serverNow) - Date.now();
           }
@@ -205,25 +264,22 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
       setBoxInfo(fetchedBox);
       setLetters(fetchedLetters);
       setIsUnlocked(unlocked);
+      setTimeReached(reached);
 
       scene = new PostboxScene({
         container: containerRef.current,
         mode: "public",
         onPaperClick: () => {
+          ensureBgmOnce();
           trackSilent("write_started");
           setPhase("writing");
         },
         onLockedClick: () => {
+          ensureBgmOnce();
           if (!unlocked) {
             trackSilent("lock_clicked");
-            const dateStr = fetchedBox
-              ? new Date(fetchedBox.unlockAt).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })
-              : "Jan 1, 2027";
-            showToast(
-              "lock",
-              `Sealed until ${dateStr}! Keep dropping letters & drawings inside.`,
-              4600,
-            );
+            setOwnerKeyMsg(null);
+            setShowOwnerKeyModal(true);
           }
         },
         onSelectLetter: (letterId) => {
@@ -232,7 +288,6 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
         onBoxDoorChanged: (open) => {
           setBoxDoorOpen(open);
           if (open) {
-            trackSilent("unlock_opened");
             setShowUnlockedTray(true);
           } else {
             setShowUnlockedTray(false);
@@ -251,7 +306,7 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
           setPhase(nextPhase);
           if (nextPhase === "posted") {
             isPostingLocalRef.current = false;
-            showToast("success", "Sealed & dropped live into the transparent post box!");
+            showToast("success", "Sealed & dropped inside the post box! Saved in 'My Sent'.");
             setPages([""]);
             setDrawFlags([false]);
             setActivePage(0);
@@ -267,7 +322,6 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
       await scene.init(fetchedLetters);
       if (active) setLoading(false);
 
-      // Live updates via SSE (local / persistent server)
       evtSource = new EventSource(`/api/events?box=${encodeURIComponent(boxSlug)}`);
       evtSource.addEventListener("new-letter", (ev) => {
         try {
@@ -292,7 +346,6 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
         }
       });
 
-      // Gentle background poll for Vercel serverless deployments (where SSE doesn't persist)
       pollId = window.setInterval(async () => {
         if (isPostingLocalRef.current) return;
         try {
@@ -309,13 +362,13 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
             });
             return serverList;
           });
-          if (d.isUnlocked && !unlocked) {
-            unlocked = true;
+          setTimeReached(Boolean(d.timeReached));
+          if (d.isUnlocked) {
             setIsUnlocked(true);
             scene?.setPublicUnlockAllowed(true);
           }
         } catch {
-          // ignore poll failures
+          // ignore
         }
       }, 15_000);
     };
@@ -330,13 +383,18 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
       sceneRef.current = null;
       if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
-  }, [boxSlug, refCodeParam, showToast, trackSilent]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [boxSlug, refCodeParam, showToast, trackSilent, ensureBgmOnce]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Cleanly stop BGM on unmount
+  useEffect(() => () => bgm.stop(), []);
 
   const openUnlockedLetter = async (letterId: string) => {
     try {
       const resp = await fetch(`/api/boxes/${encodeURIComponent(boxSlug)}/letters/${encodeURIComponent(letterId)}`);
       if (resp.status === 403) {
-        showToast("lock", "This post box is still sealed until unlock time.");
+        const d = await resp.json();
+        showToast("lock", d.error || "Locked — enter the creator's Secret Owner Key.");
+        setShowOwnerKeyModal(true);
         return;
       }
       if (!resp.ok) return;
@@ -346,6 +404,46 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
       sfx.paperRustle(0.3, 0.09);
     } catch {
       showToast("error", "Could not open letter.");
+    }
+  };
+
+  const handleOwnerKeySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setOwnerKeyMsg(null);
+    setUnlockingKey(true);
+    try {
+      const resp = await fetch(`/api/boxes/${encodeURIComponent(boxSlug)}/unlock`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ownerKey: ownerKeyInput.trim() }),
+      });
+      const data = await resp.json();
+      if (resp.status === 401) {
+        setOwnerKeyMsg({ ok: false, text: data.error || "Incorrect Owner Key." });
+        sfx.lockRattle();
+        return;
+      }
+      if (resp.status === 403 && data.keyValid) {
+        setOwnerKeyMsg({ ok: true, text: data.error || "Valid key! Unlocks sharply on Jan 1, 2027, 12:00 AM IST." });
+        return;
+      }
+      if (!resp.ok) {
+        setOwnerKeyMsg({ ok: false, text: data.error || "Could not unlock box." });
+        return;
+      }
+      // Unlocked for creator!
+      setIsUnlocked(true);
+      setLetters(data.letters || []);
+      sceneRef.current?.setPublicUnlockAllowed(true);
+      sceneRef.current?.setBoxOpen(true);
+      setShowOwnerKeyModal(false);
+      setOwnerKeyInput("");
+      showToast("success", "Welcome back! Your box is unlocked — tap any letter to read.");
+      sfx.chime();
+    } catch {
+      setOwnerKeyMsg({ ok: false, text: "Network error. Please try again." });
+    } finally {
+      setUnlockingKey(false);
     }
   };
 
@@ -402,7 +500,7 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleTextChange = (val: string) => {
-    sfx.unlock();
+    ensureBgmOnce();
     const prevLen = (pages[activePage] || "").length;
     const didType = val.length > prevLen;
     setPages((prev) => {
@@ -414,7 +512,7 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
   };
 
   const handleAddPage = () => {
-    sfx.unlock();
+    ensureBgmOnce();
     const nextIdx = pages.length;
     setPages((prev) => [...prev, ""]);
     setDrawFlags((prev) => [...prev, false]);
@@ -432,15 +530,14 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
     sceneRef.current?.triggerPageFlipCue();
   };
 
-  const hasContent =
-    pages.some((p) => p.trim().length > 0) || drawFlags.some((f) => f);
+  const hasContent = pages.some((p) => p.trim().length > 0) || drawFlags.some((f) => f);
 
   const handleCompleteAndFold = () => {
     if (!hasContent) {
       showToast("error", "Write a message or draw with pen/crayons before folding!");
       return;
     }
-    sfx.unlock();
+    ensureBgmOnce();
     setPhase("folding");
     sceneRef.current?.triggerFold(paperTint);
   };
@@ -451,14 +548,14 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
   };
 
   const handleSelectStamp = (stamp: StampSpec) => {
-    sfx.unlock();
+    ensureBgmOnce();
     setSelectedStamp(stamp);
     sceneRef.current?.applyStamp(stamp, paperTint);
   };
 
   const handlePostLetter = async () => {
     if (!selectedStamp) {
-      showToast("info", "Select a vintage or custom stamp on the right to paste top-left!");
+      showToast("info", "Select a stamp on the right to paste on the top-left corner!");
       return;
     }
     if (submitting) return;
@@ -466,11 +563,12 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
     isPostingLocalRef.current = true;
     try {
       const drawings = sceneRef.current?.getDrawingDataUrls(pages.length) || [];
+      const cleanPages = pages.map((p) => p.trimEnd());
       const resp = await fetch(`/api/boxes/${encodeURIComponent(boxSlug)}/letters`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          pages: pages.map((p) => p.trimEnd()),
+          pages: cleanPages,
           drawings,
           stamp: selectedStamp,
           senderName: senderName.trim() || "Anonymous",
@@ -489,6 +587,18 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
       const env: PublicEnvelope = data.envelope;
       localPostedIdsRef.current.add(env.id);
       setLetters((prev) => [...prev, env]);
+
+      // Save private receipt ONLY on this sender's own browser ("My Sent Letters")!
+      const receipt: LocalSentReceipt = {
+        id: env.id,
+        pageCount: env.pageCount,
+        stamp: env.stamp,
+        createdAt: env.createdAt,
+        preview: (cleanPages[0] || "").replace(/\s+/g, " ").trim().slice(0, 60) || "Hand-drawn artwork",
+      };
+      saveSentReceipt(boxSlug, receipt);
+      setSentReceipts(loadSentReceipts(boxSlug));
+
       setPhase("posting");
       await sceneRef.current?.triggerPostAnimation(env);
     } catch {
@@ -519,41 +629,60 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
 
       {loading && (
         <div className="loading-curtain">
-          <div className="loading-emblem">POST BOX · அஞ்சல் பெட்டி</div>
+          <div className="loading-emblem">Open On 2027 · அஞ்சல் பெட்டி</div>
           <p>Preparing crystal-clear glass post box…</p>
         </div>
       )}
 
-      {/* Top clean HUD — ZERO Hindi, ZERO admin controls exposed! */}
+      {/* Top minimal chrome — ZERO Admin hints */}
       <header className="hud-topbar">
         <div className="brand-pill">
           <span className="brand-mark" aria-hidden="true">🫙</span>
           <div className="brand-text">
-            <strong>{boxInfo?.title || "POST BOX · அஞ்சல் பெட்டி"}</strong>
-            <span>{boxInfo ? `அஞ்சல் பெட்டி · By ${boxInfo.creatorName}` : "New Year 2027 Capsule"}</span>
+            <strong>{boxInfo?.title || "Open On 2027"}</strong>
+            <span>அஞ்சல் பெட்டி · Private Sealed Box</span>
           </div>
-          <span className="live-counter" title="Letters currently inside the glass container">
+          <span className="live-counter">
             <span className="live-dot" />
-            {letters.length === 0 ? "Empty box" : `${letters.length} ${letters.length === 1 ? "letter" : "letters"}`}
+            {letters.length === 0 ? "Empty" : `${letters.length}`}
           </span>
         </div>
 
         <div className="hud-actions">
           {boxInfo && (
-            <div className={`countdown-pill ${isUnlocked ? "is-open" : ""}`} title="Time until everyone can open & read">
+            <div className={`countdown-pill ${timeReached ? "is-open" : ""}`}>
               {isUnlocked ? <LockOpen size={14} /> : <Clock size={14} />}
-              <span>{isUnlocked ? "OPEN · Jan 1, 2027!" : countdownText}</span>
+              <span>{timeReached ? (isUnlocked ? "UNLOCKED" : "Jan 1 · Key Locked") : countdownText}</span>
             </div>
           )}
 
           <button
             type="button"
+            className={`icon-pill ${musicOn ? "music-active" : ""}`}
+            onClick={() => {
+              const nowOn = bgm.toggle();
+              setMusicOn(nowOn);
+              bgmAutoStartedRef.current = true;
+            }}
+            title={musicOn ? "Pause New Year 2027 music" : "Play mild New Year 2027 music"}
+            aria-label="Toggle background music"
+          >
+            <Music size={15} />
+          </button>
+
+          <button
+            type="button"
             className="icon-pill"
             onClick={() => {
-              sfx.muted = !muted;
-              setMuted(!muted);
+              const nextMuted = !muted;
+              sfx.muted = nextMuted;
+              if (nextMuted) {
+                bgm.stop();
+                setMusicOn(false);
+              }
+              setMuted(nextMuted);
             }}
-            title={muted ? "Unmute" : "Mute"}
+            title={muted ? "Unmute sound effects" : "Mute sound effects"}
             aria-label={muted ? "Unmute" : "Mute"}
           >
             {muted ? <VolumeX size={16} /> : <Volume2 size={16} />}
@@ -566,17 +695,20 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
             title="Reset camera view"
             aria-label="Reset camera"
           >
-            <RotateCcw size={16} />
+            <RotateCcw size={15} />
           </button>
 
           {boxInfo && (
             <button
               type="button"
               className="admin-link-pill share-pill"
-              onClick={() => setShowShareModal(true)}
+              onClick={() => {
+                ensureBgmOnce();
+                setShowShareModal(true);
+              }}
             >
               <Share2 size={14} />
-              <span>Share / Create Box</span>
+              <span>Share / Create</span>
             </button>
           )}
         </div>
@@ -590,7 +722,7 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
         </div>
       )}
 
-      {/* Phase 1: Idle / Hero */}
+      {/* Phase 1: Hero / Idle */}
       {(phase === "idle" || phase === "posted") && !loading && (
         <div className="hud-bottom-idle">
           <div className="idle-cta-row">
@@ -598,16 +730,27 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
               type="button"
               className="cta-write"
               onClick={() => {
-                sfx.unlock();
+                ensureBgmOnce();
                 trackSilent("write_started");
                 setPhase("writing");
               }}
             >
               <Feather size={18} />
-              <span>Write or Draw a Letter</span>
+              <span>Write or Draw</span>
             </button>
 
-            {isUnlocked && letters.length > 0 && (
+            {sentReceipts.length > 0 && (
+              <button
+                type="button"
+                className="btn-secondary sent-pill-btn"
+                onClick={() => setShowSentDrawer((s) => !s)}
+              >
+                <MailCheck size={15} />
+                <span>My Sent ({sentReceipts.length})</span>
+              </button>
+            )}
+
+            {isUnlocked ? (
               <button
                 type="button"
                 className="btn-unlock-box public-unlock-btn"
@@ -617,37 +760,73 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
                 }}
               >
                 {boxDoorOpen ? <Lock size={16} /> : <MailOpen size={16} />}
-                <span>{boxDoorOpen ? "Close Post Box" : "Open & Read Letters"}</span>
+                <span>{boxDoorOpen ? "Close Box" : "Open & Read"}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn-unlock-box"
+                onClick={() => {
+                  ensureBgmOnce();
+                  setOwnerKeyMsg(null);
+                  setShowOwnerKeyModal(true);
+                }}
+              >
+                <KeyRound size={15} />
+                <span>Owner Key</span>
               </button>
             )}
           </div>
           <p className="hud-hint">
             {isUnlocked
-              ? "Happy New Year 2027! Open the glass post box to read every letter & drawing."
-              : letters.length === 0
-                ? "The glass container is empty — be the first to drop a letter or drawing!"
-                : "Drag to orbit 360° · Keep sending wishes anytime · Unlocks Jan 1, 2027"}
+              ? "Unlocked for the box owner! Click any letter inside to read."
+              : "Drop letters anytime · Only the creator's Secret Key opens this box on Jan 1, 2027."}
           </p>
         </div>
       )}
 
-      {/* Unlocked letters quick drawer (Jan 1, 2027+ only!) */}
+      {/* Visitor's OWN Sent Letters Receipt Drawer (NEVER shows anyone else's letters!) */}
+      {showSentDrawer && sentReceipts.length > 0 && (
+        <aside className="unlocked-tray">
+          <div className="unlocked-tray-head">
+            <strong>My Sent Letters ({sentReceipts.length})</strong>
+            <button type="button" className="dock-close-btn" onClick={() => setShowSentDrawer(false)} aria-label="Close">
+              <X size={14} />
+            </button>
+          </div>
+          <div className="unlocked-tray-list">
+            <p className="share-note" style={{ padding: "0 4px 4px" }}>
+              Only your own dropped letters appear here. Other visitors' letters stay strictly sealed!
+            </p>
+            {sentReceipts.map((r) => (
+              <div key={r.id} className="inbox-card" style={{ cursor: "default" }}>
+                <img className="inbox-card-stamp" src={getStampDataUrl(r.stamp)} alt={r.stamp.label} />
+                <div className="inbox-card-body">
+                  <strong>Sealed #{r.id.slice(-4)}</strong>
+                  <p className="inbox-snippet">{r.preview}</p>
+                  <span className="inbox-meta">
+                    {r.pageCount} pg ·{" "}
+                    {new Date(r.createdAt).toLocaleDateString("en-IN", { day: "2-digit", month: "short" })}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </aside>
+      )}
+
+      {/* Unlocked letters quick drawer (Owner after Jan 1, 2027!) */}
       {isUnlocked && boxDoorOpen && showUnlockedTray && letters.length > 0 && (
         <aside className="unlocked-tray">
           <div className="unlocked-tray-head">
             <strong>Letters Inside ({letters.length})</strong>
-            <button type="button" className="dock-close-btn" onClick={() => setShowUnlockedTray(false)} aria-label="Hide list">
+            <button type="button" className="dock-close-btn" onClick={() => setShowUnlockedTray(false)} aria-label="Hide">
               <X size={14} />
             </button>
           </div>
           <div className="unlocked-tray-list">
             {letters.map((l) => (
-              <button
-                key={l.id}
-                type="button"
-                className="inbox-card"
-                onClick={() => openUnlockedLetter(l.id)}
-              >
+              <button key={l.id} type="button" className="inbox-card" onClick={() => openUnlockedLetter(l.id)}>
                 <img className="inbox-card-stamp" src={getStampDataUrl(l.stamp)} alt={l.stamp.label} />
                 <div className="inbox-card-body">
                   <strong>{l.senderName || "Anonymous"}</strong>
@@ -661,11 +840,14 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
         </aside>
       )}
 
-      {/* Phase 2: Writing & Direct-on-Paper Pen/Crayon Drawing Dock */}
+      {/* Phase 2: Writing & Drawing Dock (floats cleanly above smartphone keyboard!) */}
       {phase === "writing" && (
-        <section className="writing-dock" aria-label="Letter writing and drawing controls">
+        <section
+          className="writing-dock"
+          style={kbInsetPx > 40 ? { bottom: `${kbInsetPx + 6}px` } : undefined}
+          aria-label="Letter writing and drawing controls"
+        >
           <div className="writing-dock-top">
-            {/* Page Tabs */}
             <div className="page-tabs">
               {pages.map((_, idx) => (
                 <div key={idx} className={`page-tab ${idx === activePage ? "active" : ""}`}>
@@ -701,7 +883,6 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
               </button>
             </div>
 
-            {/* Tool Mode Switcher: Type / Pen Draw / Crayon / Eraser */}
             <div className="tool-switcher" role="tablist" aria-label="Writing and drawing tools">
               {(
                 [
@@ -716,7 +897,7 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
                   type="button"
                   className={`tool-btn ${drawTool === id ? "active" : ""}`}
                   onClick={() => {
-                    sfx.unlock();
+                    ensureBgmOnce();
                     setDrawTool(id);
                   }}
                 >
@@ -739,7 +920,6 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
             </div>
           </div>
 
-          {/* Mode Body: Typing OR Drawing/Crayons Palette */}
           {drawTool === "type" ? (
             <div className="writing-input-row">
               <div className="page-nav-inline">
@@ -765,8 +945,9 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
                 className="live-typing-input"
                 value={pages[activePage] || ""}
                 onChange={(e) => handleTextChange(e.target.value)}
-                placeholder={`Type on Page ${activePage + 1} (English or தமிழ்) — watch the fountain pen write live! Or switch to Pen Draw / Crayon to sketch with your mouse or finger.`}
-                rows={2}
+                onFocus={() => sceneRef.current?.goToWritingView()}
+                placeholder={`Type on Page ${activePage + 1} (English or தமிழ்) — watch the pen write live above!`}
+                rows={kbInsetPx > 80 ? 2 : 2}
                 autoFocus
               />
             </div>
@@ -781,7 +962,7 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
                     style={{ background: hex }}
                     onClick={() => {
                       setDrawColor(hex);
-                      if (drawTool === "eraser") setDrawTool("crayon");
+                      if (drawTool === "eraser") setDrawTool("pen");
                     }}
                     aria-label={`Color ${hex}`}
                   />
@@ -802,7 +983,6 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
                   type="button"
                   className="btn-ghost-sm"
                   onClick={() => sceneRef.current?.undoDrawing(activePage)}
-                  title="Undo last stroke"
                 >
                   <Undo2 size={13} /> Undo
                 </button>
@@ -810,26 +990,24 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
                   type="button"
                   className="btn-ghost-sm danger"
                   onClick={() => sceneRef.current?.clearDrawing(activePage)}
-                  title="Clear drawings on this page"
                 >
                   Clear
                 </button>
               </div>
               <p className="draw-tip">
                 {drawTool === "crayon"
-                  ? "Crayon active — drag your mouse or finger directly on the 3D paper above!"
+                  ? "Crayon active — wax strokes follow your finger or mouse on the 3D paper above!"
                   : drawTool === "eraser"
-                    ? "Eraser active — drag over strokes on the paper to erase."
-                    : "Pen Draw active — drag directly on the 3D paper above to sketch!"}
+                    ? "Eraser active — drag over drawn pen/crayon strokes to erase cleanly."
+                    : "Pen Draw active — drag directly on the 3D paper above to draw smooth ink strokes!"}
               </p>
             </div>
           )}
 
-          {/* Bottom dock row */}
           <div className="writing-dock-bottom">
             <div className="dock-left-meta">
               <label className="sender-inline">
-                <span>Your Name:</span>
+                <span>From:</span>
                 <input
                   type="text"
                   maxLength={80}
@@ -893,15 +1071,15 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
           <div className="stamp-bottom-bar">
             <button type="button" className="btn-secondary" onClick={handleUnfoldToEdit}>
               <ArrowLeft size={15} />
-              <span>Unfold &amp; Edit</span>
+              <span>Unfold</span>
             </button>
             <div className="stamp-status-text">
               {selectedStamp ? (
                 <>
-                  Stamped top-left with <strong>{selectedStamp.label}</strong> ({selectedStamp.denomination})
+                  Stamped top-left with <strong>{selectedStamp.label}</strong>
                 </>
               ) : (
-                <>Choose a vintage or custom stamp on the right to paste top-left →</>
+                <>Choose a stamp on the right to paste top-left →</>
               )}
             </div>
             <button
@@ -911,7 +1089,7 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
               onClick={handlePostLetter}
             >
               <Send size={15} />
-              <span>{submitting ? "Sealing…" : "Put in Post Box"}</span>
+              <span>{submitting ? "Sealing…" : "Put in Box"}</span>
             </button>
           </div>
         </>
@@ -920,6 +1098,48 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
       {phase === "posting" && (
         <div className="phase-pill-bottom">
           Dropping sealed letter through the mail slot into the glass container…
+        </div>
+      )}
+
+      {/* Secret Owner Key Unlock Modal + Clear Privacy Rule */}
+      {showOwnerKeyModal && (
+        <div className="modal-backdrop" onClick={() => setShowOwnerKeyModal(false)}>
+          <div className="share-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Owner Key Unlock">
+            <header className="share-modal-head">
+              <div>
+                <h2>Private Box — Sealed</h2>
+                <p>Unlocks sharply on Jan 1, 2027 · 12:00 AM IST</p>
+              </div>
+              <button type="button" className="reader-close" onClick={() => setShowOwnerKeyModal(false)} aria-label="Close">
+                <X size={16} />
+              </button>
+            </header>
+            <form className="share-body" onSubmit={handleOwnerKeySubmit}>
+              <div className="rule-callout">
+                <strong>Instruction Rule:</strong> Anyone with this share link can drop wishes &amp; drawings inside
+                anytime, and can view only what <em>they</em> sent under <strong>My Sent</strong>. To unlock the
+                box and read all letters, enter the <strong>creator's Secret Owner Key</strong>!
+              </div>
+              <label className="stamp-field">
+                <span>Secret Owner Key</span>
+                <input
+                  type="password"
+                  value={ownerKeyInput}
+                  onChange={(e) => setOwnerKeyInput(e.target.value)}
+                  placeholder="Enter Owner Key (e.g., PB-XXXX-XXXX)"
+                  autoFocus
+                  required
+                />
+              </label>
+              {ownerKeyMsg && (
+                <p className={`settings-msg ${ownerKeyMsg.ok ? "ok" : "err"}`}>{ownerKeyMsg.text}</p>
+              )}
+              <button type="submit" className="btn-primary" disabled={unlockingKey}>
+                <KeyRound size={15} />
+                <span>{unlockingKey ? "Checking Key…" : "Unlock Box"}</span>
+              </button>
+            </form>
+          </div>
         </div>
       )}
 

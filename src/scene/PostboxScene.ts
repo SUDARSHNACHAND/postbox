@@ -4,7 +4,7 @@ import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import RAPIER from "@dimforge/rapier3d-compat";
 import type { AppPhase, DrawTool, PublicEnvelope, StampSpec } from "../types";
 import { buildTransparentPostbox, POSTBOX_DIMS, type PostboxRig } from "./buildPostbox";
-import { buildCrayonHolder, buildLuxuryPen, buildWaxCrayon } from "./buildPen";
+import { buildCrayonHolder, buildLuxuryPen, buildVinylEraser, buildWaxCrayon } from "./buildPen";
 import {
   buildDeskPaperStack,
   buildFoldableLetterRig,
@@ -95,12 +95,17 @@ export class PostboxScene {
   private foldableRig!: FoldableLetterRig;
   private penGroup!: THREE.Group;
   private crayonRig!: { group: THREE.Group; setColor: (hex: string) => void };
+  private eraserGroup!: THREE.Group;
   private penRestPos = new THREE.Vector3(-0.22, 0.095, 0.78);
   private penTargetPos = new THREE.Vector3(-1.18, 0.14, 0.28);
   private penWritingLift = 0;
   private penScratchPhase = 0;
   private penLastKeyAt = 0;
   private penActiveWriting = false;
+  private paperDirty = false;
+  private paperDirtyCaret = false;
+  private lastCursorV = 0.22;
+  private keyboardInsetPx = 0;
 
   // Direct 3D UV freehand drawing state (per page!)
   private drawTool: DrawTool = "type";
@@ -271,8 +276,9 @@ export class PostboxScene {
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    const isMobile = (this.container.clientWidth || window.innerWidth) < 768;
+    this.renderer = new THREE.WebGLRenderer({ antialias: !isMobile || window.devicePixelRatio < 2, powerPreference: "high-performance" });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, isMobile ? 1.5 : 2));
     this.renderer.setSize(w, h);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
@@ -310,7 +316,8 @@ export class PostboxScene {
     const keyLight = new THREE.DirectionalLight(0xfff5e4, 2.45);
     keyLight.position.set(4.5, 6.8, 5.2);
     keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(2048, 2048);
+    const shadowSize = (this.container.clientWidth || window.innerWidth) < 768 ? 1024 : 2048;
+    keyLight.shadow.mapSize.set(shadowSize, shadowSize);
     keyLight.shadow.camera.near = 1;
     keyLight.shadow.camera.far = 20;
     keyLight.shadow.camera.left = -4.8;
@@ -357,10 +364,10 @@ export class PostboxScene {
     this.scene.add(molding);
 
     const wall = new THREE.Mesh(
-      new THREE.PlaneGeometry(24, 14),
-      new THREE.MeshStandardMaterial({ map: this.backdropTex, roughness: 0.96, metalness: 0.0 }),
+      new THREE.PlaneGeometry(16.5, 11),
+      new THREE.MeshStandardMaterial({ map: this.backdropTex, roughness: 0.94, metalness: 0.0 }),
     );
-    wall.position.set(0, 4.4, -3.1);
+    wall.position.set(0, 3.6, -3.15);
     wall.receiveShadow = true;
     this.scene.add(wall);
 
@@ -551,6 +558,11 @@ export class PostboxScene {
     this.crayonRig.group.visible = false;
     this.scene.add(this.crayonRig.group);
 
+    // Active 3D Vinyl Eraser (swaps in visually when user chooses Eraser mode!)
+    this.eraserGroup = buildVinylEraser();
+    this.eraserGroup.visible = false;
+    this.scene.add(this.eraserGroup);
+
     // Paper click proxy (for entering Writing View)
     const hitPaper = new THREE.Mesh(
       new THREE.BoxGeometry(WRITING_PAPER.width + 0.16, 0.22, WRITING_PAPER.height + 0.16),
@@ -610,11 +622,21 @@ export class PostboxScene {
       // Disable orbiting ONLY while actively using pen/crayon/eraser on paper!
       this.controls.enabled = !(this.currentPhase === "writing" && tool !== "type");
     }
-    if (this.mode === "public" && this.penGroup && this.crayonRig) {
-      const useCrayon = tool === "crayon";
-      this.penGroup.visible = !useCrayon;
-      this.crayonRig.group.visible = useCrayon && this.currentPhase === "writing";
+    if (this.mode === "public" && this.penGroup && this.crayonRig && this.eraserGroup) {
+      const writing = this.currentPhase === "writing";
+      const useCrayon = writing && tool === "crayon";
+      const useEraser = writing && tool === "eraser";
+      this.penGroup.visible = !useCrayon && !useEraser;
+      this.crayonRig.group.visible = useCrayon;
+      this.eraserGroup.visible = useEraser;
       if (useCrayon) this.crayonRig.setColor(this.drawColor);
+    }
+  }
+
+  public setKeyboardInset(insetPx: number) {
+    this.keyboardInsetPx = Math.max(0, insetPx);
+    if (this.currentPhase === "writing") {
+      this.goToWritingView();
     }
   }
 
@@ -710,9 +732,10 @@ export class PostboxScene {
     if (this.drawTool === "eraser") {
       ctx.save();
       ctx.globalCompositeOperation = "destination-out";
+      ctx.globalAlpha = 1;
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
-      ctx.lineWidth = this.brushSize * 3.4;
+      ctx.lineWidth = Math.max(18, this.brushSize * 3.8);
       ctx.beginPath();
       ctx.moveTo(from.x, from.y);
       ctx.lineTo(to.x, to.y);
@@ -722,36 +745,35 @@ export class PostboxScene {
     }
 
     if (this.drawTool === "crayon") {
-      // Authentic waxy textured crayon speckles along the segment!
       const dx = to.x - from.x;
       const dy = to.y - from.y;
       const dist = Math.max(1, Math.hypot(dx, dy));
-      const steps = Math.ceil(dist / 2.2);
+      const steps = Math.ceil(dist / 2.6);
       ctx.save();
+      ctx.globalCompositeOperation = "source-over";
       ctx.fillStyle = this.drawColor;
-      const r = this.brushSize * 1.45;
+      const r = this.brushSize * 1.15;
       for (let i = 0; i <= steps; i++) {
         const t = i / steps;
         const cx = from.x + dx * t;
         const cy = from.y + dy * t;
-        const dots = 9;
-        for (let d = 0; d < dots; d++) {
+        for (let d = 0; d < 7; d++) {
           const ang = Math.random() * Math.PI * 2;
           const rad = Math.sqrt(Math.random()) * r;
-          const px = cx + Math.cos(ang) * rad;
-          const py = cy + Math.sin(ang) * rad;
-          ctx.globalAlpha = 0.28 + Math.random() * 0.42;
-          ctx.fillRect(px, py, 2.2 + Math.random() * 2.5, 1.8 + Math.random() * 2.4);
+          ctx.globalAlpha = 0.34 + Math.random() * 0.44;
+          ctx.fillRect(cx + Math.cos(ang) * rad, cy + Math.sin(ang) * rad, 2.2 + Math.random() * 2, 1.8 + Math.random() * 2);
         }
       }
       ctx.restore();
       return;
     }
 
-    // Smooth fountain pen ink curve
+    // Smooth solid fountain pen ink stroke (never erases!)
     ctx.save();
+    ctx.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = 1;
     ctx.strokeStyle = this.drawColor;
-    ctx.lineWidth = Math.max(2.5, this.brushSize * 0.85);
+    ctx.lineWidth = Math.max(3, this.brushSize * 0.72);
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
     ctx.beginPath();
@@ -798,9 +820,10 @@ export class PostboxScene {
           this.penTargetPos.copy(hit.world);
           this.penLastKeyAt = performance.now();
           this.penScratchPhase += 1.2;
-          sfx.penScratch(this.drawTool === "crayon" ? 0.65 : 1.0);
-          this.redrawCurrentPaper(false);
-          this.opts.onDrawingChange?.(this.currentPageIdx, true);
+          sfx.penScratch(this.drawTool === "crayon" ? 0.65 : this.drawTool === "eraser" ? 0.45 : 1.0);
+          this.paperDirty = true;
+          this.paperDirtyCaret = false;
+          this.opts.onDrawingChange?.(this.currentPageIdx, this.drawTool !== "eraser" ? true : this.canvasHasPixels(dc));
         }
       }
     });
@@ -817,10 +840,12 @@ export class PostboxScene {
           this.penTargetPos.copy(hit.world);
           this.penLastKeyAt = performance.now();
           this.penScratchPhase += 0.6;
-          if (Math.random() < 0.25) {
-            sfx.penScratch(this.drawTool === "crayon" ? 0.58 + Math.random() * 0.14 : 0.92 + Math.random() * 0.18);
+          if (Math.random() < 0.2) {
+            sfx.penScratch(this.drawTool === "crayon" ? 0.58 + Math.random() * 0.14 : this.drawTool === "eraser" ? 0.45 : 0.92 + Math.random() * 0.18);
           }
-          this.redrawCurrentPaper(false);
+          // Throttle GPU texture uploads cleanly to once per animation frame (zero mobile lag!)
+          this.paperDirty = true;
+          this.paperDirtyCaret = false;
         }
         return;
       }
@@ -852,6 +877,12 @@ export class PostboxScene {
       if (this.isDrawingNow) {
         this.isDrawingNow = false;
         this.lastDrawPx = null;
+        if (this.drawTool === "eraser") {
+          const dc = this.drawingCanvases.get(this.currentPageIdx);
+          const hasArt = dc ? this.canvasHasPixels(dc) : false;
+          if (!hasArt) this.drawingDirty.delete(this.currentPageIdx);
+          this.opts.onDrawingChange?.(this.currentPageIdx, hasArt);
+        }
       }
     };
     dom.addEventListener("pointerup", (e) => {
@@ -1085,6 +1116,7 @@ export class PostboxScene {
       this.controls.enabled = true;
       this.penGroup.visible = true;
       this.crayonRig.group.visible = false;
+      this.eraserGroup.visible = false;
       this.goToHeroView(false);
     } else if (phase === "writing") {
       if (this.foldState.folded) {
@@ -1104,6 +1136,7 @@ export class PostboxScene {
       this.controls.enabled = true;
       this.penGroup.visible = true;
       this.crayonRig.group.visible = false;
+      this.eraserGroup.visible = false;
       this.goToStampingView();
     }
   }
@@ -1136,11 +1169,25 @@ export class PostboxScene {
   }
 
   public goToWritingView() {
-    const aspect = (this.container.clientWidth || window.innerWidth) / Math.max(1, this.container.clientHeight || window.innerHeight);
-    const pull = aspect < 0.95 ? Math.min(1.65, 0.95 / Math.max(0.48, aspect)) : 1.0;
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    const aspect = w / Math.max(1, h);
+    const isPortrait = aspect < 0.95;
+    // Shift camera target downward when keyboard/dock is up so active paper + pen sit cleanly in upper screen!
+    const kbShift = isPortrait ? (this.keyboardInsetPx > 80 ? 0.85 : 0.42) : 0.14;
+    const lineFollowZ = (this.lastCursorV - 0.35) * (isPortrait ? 1.1 : 0.35);
+    const pull = isPortrait ? Math.min(1.75, 1.02 / Math.max(0.48, aspect)) : 1.0;
     this.camGoal = {
-      pos: new THREE.Vector3(this.deskPaperOrigin.x, 2.52 * pull, this.deskPaperOrigin.z + 1.05 * pull),
-      target: new THREE.Vector3(this.deskPaperOrigin.x, 0.08, this.deskPaperOrigin.z + (aspect < 0.95 ? 0.35 : 0.05)),
+      pos: new THREE.Vector3(
+        this.deskPaperOrigin.x,
+        (this.keyboardInsetPx > 80 ? 1.98 : 2.52) * pull,
+        this.deskPaperOrigin.z + 0.92 * pull + lineFollowZ * 0.55,
+      ),
+      target: new THREE.Vector3(
+        this.deskPaperOrigin.x,
+        0.08,
+        this.deskPaperOrigin.z + kbShift + lineFollowZ,
+      ),
       active: true,
     };
   }
@@ -1180,6 +1227,7 @@ export class PostboxScene {
 
     const result = this.redrawCurrentPaper(this.currentPhase === "writing" && this.drawTool === "type");
     this.opts.onOverflowChange?.(result.overflow);
+    this.lastCursorV = result.cursorV;
 
     if (this.drawTool === "type") {
       this.foldableRig.uvToWorld(result.cursorU, result.cursorV, this.penTargetPos);
@@ -1187,6 +1235,10 @@ export class PostboxScene {
         this.penLastKeyAt = performance.now();
         this.penScratchPhase += 1.45;
         sfx.penScratch(0.92 + Math.random() * 0.22);
+        // Keep active line framed smoothly above keyboard on smartphones!
+        if ((this.container.clientWidth || window.innerWidth) < 768) {
+          this.goToWritingView();
+        }
       }
     }
   }
@@ -1222,6 +1274,7 @@ export class PostboxScene {
     this.controls.enabled = true;
     this.penGroup.visible = true;
     this.crayonRig.group.visible = false;
+    this.eraserGroup.visible = false;
 
     this.foldableRig.setOuterStampTexture(createFoldedPacketTexture(paperTint, null, undefined, false, false));
     this.foldableRig.setStampOverlay(null);
@@ -1381,6 +1434,11 @@ export class PostboxScene {
       this.candleFlame.scale.set(1, flicker, 1);
     }
 
+    if (this.paperDirty) {
+      this.paperDirty = false;
+      this.redrawCurrentPaper(this.paperDirtyCaret);
+    }
+
     if (this.mode === "public" && this.penGroup) {
       this.updateWritingInstrument(dt, elapsed);
     }
@@ -1456,9 +1514,10 @@ export class PostboxScene {
 
   private updateWritingInstrument(dt: number, elapsed: number) {
     const useCrayon = this.currentPhase === "writing" && this.drawTool === "crayon";
-    const activeTool = useCrayon ? this.crayonRig.group : this.penGroup;
+    const useEraser = this.currentPhase === "writing" && this.drawTool === "eraser";
+    const activeTool = useEraser ? this.eraserGroup : useCrayon ? this.crayonRig.group : this.penGroup;
     const activeRecently = performance.now() - this.penLastKeyAt < 180 || this.isDrawingNow;
-    const k = 1 - Math.exp(-dt * (activeRecently ? 24 : 7));
+    const k = 1 - Math.exp(-dt * (activeRecently ? 26 : 8));
 
     if (this.penActiveWriting) {
       const targetLift = this.isDrawingNow
@@ -1478,11 +1537,17 @@ export class PostboxScene {
       );
       activeTool.position.lerp(desired, k);
 
-      const writeTiltX = activeRecently ? 0.38 : 0.44;
-      const writeTiltZ = activeRecently ? -0.42 : -0.48;
-      activeTool.rotation.x += (writeTiltX - activeTool.rotation.x) * (1 - Math.exp(-dt * 12));
-      activeTool.rotation.y += (0.12 - activeTool.rotation.y) * (1 - Math.exp(-dt * 12));
-      activeTool.rotation.z += (writeTiltZ - activeTool.rotation.z) * (1 - Math.exp(-dt * 12));
+      if (useEraser) {
+        activeTool.rotation.x += (0.28 - activeTool.rotation.x) * (1 - Math.exp(-dt * 12));
+        activeTool.rotation.y += (0.35 - activeTool.rotation.y) * (1 - Math.exp(-dt * 12));
+        activeTool.rotation.z += (-0.18 - activeTool.rotation.z) * (1 - Math.exp(-dt * 12));
+      } else {
+        const writeTiltX = activeRecently ? 0.38 : 0.44;
+        const writeTiltZ = activeRecently ? -0.42 : -0.48;
+        activeTool.rotation.x += (writeTiltX - activeTool.rotation.x) * (1 - Math.exp(-dt * 12));
+        activeTool.rotation.y += (0.12 - activeTool.rotation.y) * (1 - Math.exp(-dt * 12));
+        activeTool.rotation.z += (writeTiltZ - activeTool.rotation.z) * (1 - Math.exp(-dt * 12));
+      }
     } else {
       this.penGroup.position.lerp(this.penRestPos, k);
       this.penGroup.rotation.x += (-Math.PI / 2 - this.penGroup.rotation.x) * (1 - Math.exp(-dt * 7));

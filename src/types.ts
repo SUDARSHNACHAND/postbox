@@ -20,6 +20,9 @@ export interface BoxInfo {
   refCode: string;
   unlockAt: string;
   revealPubliclyOnUnlock: boolean;
+  requiresOwnerKey?: boolean;
+  hasOwnerKey?: boolean;
+  ownerKeyHint?: string | null;
   createdAt: string;
 }
 
@@ -27,6 +30,7 @@ export interface BoxSummary extends BoxInfo {
   viewsCount: number;
   sharesCount: number;
   isUnlockedForPublic: boolean;
+  timeReached?: boolean;
   letterCount: number;
   unreadCount: number;
 }

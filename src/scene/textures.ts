@@ -9,14 +9,15 @@ export interface RuledPaperRenderResult {
   lineCount: number;
 }
 
-export const PAPER_W = 1024;
-export const PAPER_H = 1320;
-const TOP_HEADER = 152;
-const LINE_SPACING = 52;
+export const PAPER_W = 768;
+export const PAPER_H = 990;
+const S = PAPER_W / 1024;
+const TOP_HEADER = Math.round(152 * S);
+const LINE_SPACING = Math.round(52 * S);
 const TOTAL_LINES = 21;
-const MARGIN_X = 166;
-const TEXT_LEFT = MARGIN_X + 24;
-const TEXT_RIGHT = PAPER_W - 64;
+const MARGIN_X = Math.round(166 * S);
+const TEXT_LEFT = MARGIN_X + Math.round(24 * S);
+const TEXT_RIGHT = PAPER_W - Math.round(64 * S);
 const MAX_TEXT_W = TEXT_RIGHT - TEXT_LEFT;
 
 /**
@@ -40,6 +41,9 @@ export function drawRuledPaper(
     canvas.height = PAPER_H;
   }
   const ctx = canvas.getContext("2d")!;
+  // Always reset composite state so drawing/eraser never leaks into paper rendering!
+  ctx.globalCompositeOperation = "source-over";
+  ctx.globalAlpha = 1;
   const ink = options.inkColor || "#1a2847";
   const paper = options.paperTint || "#fbf8f1";
 
@@ -98,7 +102,7 @@ export function drawRuledPaper(
 
   // Top header date & page mark
   ctx.fillStyle = "rgba(92, 82, 72, 0.55)";
-  ctx.font = '500 24px "Inter", sans-serif';
+  ctx.font = `500 ${Math.round(24 * S)}px "Inter", sans-serif`;
   ctx.textAlign = "right";
   ctx.textBaseline = "alphabetic";
   const dateStr = new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
@@ -106,40 +110,40 @@ export function drawRuledPaper(
     options.totalPages && options.totalPages > 1
       ? `Page ${options.pageNumber || 1} / ${options.totalPages}   •   ${dateStr}`
       : dateStr;
-  ctx.fillText(pgLabel, TEXT_RIGHT, TOP_HEADER - 22);
+  ctx.fillText(pgLabel, TEXT_RIGHT, TOP_HEADER - Math.round(22 * S));
 
   // Subtle corner crest (English + Tamil)
   ctx.fillStyle = "rgba(180, 52, 38, 0.36)";
-  ctx.font = '600 18px "Playfair Display", Georgia, serif';
+  ctx.font = `600 ${Math.round(18 * S)}px "Playfair Display", Georgia, serif`;
   ctx.textAlign = "left";
-  ctx.fillText("POST", 46, TOP_HEADER - 22);
+  ctx.fillText("POST", Math.round(46 * S), TOP_HEADER - Math.round(22 * S));
 
   // Faint fold crease indicators
   [PAPER_H / 3, (PAPER_H * 2) / 3].forEach((fy) => {
-    const fg = ctx.createLinearGradient(0, fy - 12, 0, fy + 12);
+    const fg = ctx.createLinearGradient(0, fy - 10, 0, fy + 10);
     fg.addColorStop(0, "rgba(0,0,0,0)");
     fg.addColorStop(0.5, "rgba(90,72,50,0.036)");
     fg.addColorStop(1, "rgba(0,0,0,0)");
     ctx.fillStyle = fg;
-    ctx.fillRect(0, fy - 12, PAPER_W, 24);
+    ctx.fillRect(0, fy - 10, PAPER_W, 20);
   });
 
   // Typed handwriting text
   ctx.fillStyle = ink;
   ctx.textAlign = "left";
   ctx.textBaseline = "alphabetic";
-  ctx.font = '400 39px "Kalam", "Caveat", "Noto Sans Tamil", cursive, sans-serif';
+  ctx.font = `400 ${Math.round(39 * S)}px "Kalam", "Caveat", "Noto Sans Tamil", cursive, sans-serif`;
 
   const wrappedLines = wrapLines(ctx, text, MAX_TEXT_W);
   const visibleLines = wrappedLines.slice(0, TOTAL_LINES);
   const overflow = wrappedLines.length > TOTAL_LINES;
 
   let cursorX = TEXT_LEFT;
-  let cursorBaselineY = TOP_HEADER + LINE_SPACING - 10;
+  let cursorBaselineY = TOP_HEADER + LINE_SPACING - Math.round(10 * S);
 
   for (let i = 0; i < visibleLines.length; i++) {
     const line = visibleLines[i];
-    const baseline = TOP_HEADER + (i + 1) * LINE_SPACING - 10;
+    const baseline = TOP_HEADER + (i + 1) * LINE_SPACING - Math.round(10 * S);
     ctx.fillText(line, TEXT_LEFT, baseline);
     if (i === visibleLines.length - 1) {
       cursorX = TEXT_LEFT + ctx.measureText(line).width;
@@ -149,20 +153,22 @@ export function drawRuledPaper(
 
   // Composite freehand pen & crayon artwork cleanly over paper!
   if (options.drawingCanvas) {
+    ctx.globalCompositeOperation = "source-over";
+    ctx.globalAlpha = 1;
     ctx.drawImage(options.drawingCanvas, 0, 0, PAPER_W, PAPER_H);
   }
 
-  // Soft blinking-style ink caret when typing
+  // Soft ink caret when typing
   if (options.showCursorCaret && !overflow) {
-    ctx.fillStyle = `${ink}99`;
-    ctx.fillRect(cursorX + 3, cursorBaselineY - 31, 2.5, 36);
+    ctx.fillStyle = `${ink}b0`;
+    ctx.fillRect(cursorX + 2, cursorBaselineY - Math.round(30 * S), 2.5, Math.round(35 * S));
   }
 
   if (overflow) {
-    ctx.fillStyle = "rgba(200, 46, 30, 0.82)";
-    ctx.font = '600 22px "Inter", sans-serif';
+    ctx.fillStyle = "rgba(200, 46, 30, 0.85)";
+    ctx.font = `600 ${Math.round(22 * S)}px "Inter", sans-serif`;
     ctx.textAlign = "right";
-    ctx.fillText("Page full — click + Add Page to continue →", TEXT_RIGHT, PAPER_H - 22);
+    ctx.fillText("Page full — click + Add Page to continue →", TEXT_RIGHT, PAPER_H - Math.round(22 * S));
   }
 
   return {
@@ -588,29 +594,95 @@ export function createCastIronTextures(): {
   return { roughnessMap, bumpMap };
 }
 
-/** Warm ivory plaster studio backdrop texture */
+/** Warm ivory plaster studio backdrop texture with elegant "WELCOME 2027" festive gold embossing */
 export function createPlasterBackdropTexture(): THREE.CanvasTexture {
-  const w = 1024;
+  const w = 1536;
   const h = 1024;
   const canvas = document.createElement("canvas");
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext("2d")!;
-  const g = ctx.createRadialGradient(w * 0.52, h * 0.36, 40, w * 0.5, h * 0.5, w * 0.72);
-  g.addColorStop(0, "#f6efe2");
-  g.addColorStop(0.55, "#ebe0cd");
-  g.addColorStop(1, "#d5c6ae");
+  const g = ctx.createRadialGradient(w * 0.5, h * 0.36, 40, w * 0.5, h * 0.5, w * 0.65);
+  g.addColorStop(0, "#f9f2e4");
+  g.addColorStop(0.55, "#ebe0cc");
+  g.addColorStop(1, "#d1c0a5");
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, w, h);
 
-  for (let i = 0; i < 650; i++) {
+  // Subtle plaster mottling
+  for (let i = 0; i < 620; i++) {
     const px = (i * 811) % w;
     const py = (i * 577) % h;
-    ctx.fillStyle = i % 2 === 0 ? "rgba(255,255,255,0.065)" : "rgba(130,108,82,0.038)";
+    ctx.fillStyle = i % 2 === 0 ? "rgba(255,255,255,0.065)" : "rgba(130,108,82,0.036)";
     ctx.beginPath();
     ctx.arc(px, py, 12 + (i % 24), 0, Math.PI * 2);
     ctx.fill();
   }
+
+  // Delicate festive golden bokeh sparkle arcs across upper backdrop
+  const bokeh = [
+    [0.14, 0.2, 18], [0.22, 0.14, 11], [0.3, 0.24, 15], [0.42, 0.12, 9],
+    [0.58, 0.14, 12], [0.71, 0.22, 17], [0.81, 0.15, 13], [0.88, 0.26, 20],
+    [0.19, 0.34, 8], [0.76, 0.33, 9],
+  ];
+  bokeh.forEach(([bx, by, r]) => {
+    const bg = ctx.createRadialGradient(w * bx, h * by, 0, w * bx, h * by, r * 2.4);
+    bg.addColorStop(0, "rgba(255, 224, 138, 0.42)");
+    bg.addColorStop(0.5, "rgba(232, 184, 78, 0.16)");
+    bg.addColorStop(1, "rgba(232, 184, 78, 0)");
+    ctx.fillStyle = bg;
+    ctx.beginPath();
+    ctx.arc(w * bx, h * by, r * 2.4, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // Elegant golden curved garland string with tiny warm bulbs
+  ctx.strokeStyle = "rgba(150, 108, 42, 0.35)";
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(w * 0.04, h * 0.08);
+  ctx.quadraticCurveTo(w * 0.5, h * 0.21, w * 0.96, h * 0.08);
+  ctx.stroke();
+
+  for (let i = 1; i <= 17; i++) {
+    const t = i / 18;
+    const inv = 1 - t;
+    const bx = inv * inv * (w * 0.04) + 2 * inv * t * (w * 0.5) + t * t * (w * 0.96);
+    const by = inv * inv * (h * 0.08) + 2 * inv * t * (h * 0.21) + t * t * (h * 0.08);
+    const lg = ctx.createRadialGradient(bx, by + 5, 1, bx, by + 5, 18);
+    lg.addColorStop(0, "rgba(255, 240, 185, 0.95)");
+    lg.addColorStop(0.35, "rgba(245, 194, 88, 0.45)");
+    lg.addColorStop(1, "rgba(245, 194, 88, 0)");
+    ctx.fillStyle = lg;
+    ctx.beginPath();
+    ctx.arc(bx, by + 5, 18, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#fff4cf";
+    ctx.beginPath();
+    ctx.arc(bx, by + 5, 4.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Subtle heritage embossed "WELCOME" + giant golden "2027" watermark behind the post box!
+  ctx.save();
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "rgba(182, 128, 42, 0.28)";
+  ctx.font = '600 32px "Inter", sans-serif';
+  ctx.fillText("W E L C O M E   T O", w * 0.5, h * 0.285);
+
+  const yg = ctx.createLinearGradient(w * 0.3, h * 0.3, w * 0.7, h * 0.46);
+  yg.addColorStop(0, "rgba(196, 138, 42, 0.28)");
+  yg.addColorStop(0.5, "rgba(222, 174, 72, 0.38)");
+  yg.addColorStop(1, "rgba(180, 122, 34, 0.26)");
+  ctx.fillStyle = yg;
+  ctx.font = '700 220px "Playfair Display", Georgia, serif';
+  ctx.fillText("2027", w * 0.5, h * 0.405);
+
+  ctx.fillStyle = "rgba(145, 92, 48, 0.34)";
+  ctx.font = '600 26px "Noto Sans Tamil", sans-serif';
+  ctx.fillText("இனிய புத்தாண்டு நல்வாழ்த்துக்கள்  ·  Happy New Year", w * 0.5, h * 0.515);
+  ctx.restore();
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;

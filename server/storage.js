@@ -31,16 +31,27 @@ export function createPasswordRecord(password) {
   return { salt, hash, updatedAt: new Date().toISOString() };
 }
 
+export function generateOwnerKey() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = crypto.randomBytes(8);
+  let out = "";
+  for (let i = 0; i < 8; i++) out += chars[bytes[i] % chars.length];
+  return `PB-${out.slice(0, 4)}-${out.slice(4)}`;
+}
+
 function defaultMainBox() {
   return {
     slug: "main",
     title: "Open On 2027 Post Box",
     creatorName: "Host",
     greeting:
-      "Write or draw a wish anytime — no closing deadline! Everything unlocks sharply on January 1, 2027 at 12:00 AM IST.",
+      "Write or draw a wish anytime — no closing deadline! Only the box owner with the secret key can open & read starting Jan 1, 2027, 12:00 AM IST.",
     refCode: "open2027",
+    ownerKeySalt: null,
+    ownerKeyHash: null,
+    ownerKeyHint: "Admin Vault Only",
     unlockAt: DEFAULT_UNLOCK_AT,
-    revealPubliclyOnUnlock: true,
+    revealPubliclyOnUnlock: false,
     viewsCount: 0,
     sharesCount: 0,
     createdAt: new Date().toISOString(),
@@ -123,6 +134,9 @@ function createLocalStore() {
       if (typeof patch.revealPubliclyOnUnlock === "boolean") {
         box.revealPubliclyOnUnlock = patch.revealPubliclyOnUnlock;
       }
+      if (patch.ownerKeySalt !== undefined) box.ownerKeySalt = patch.ownerKeySalt;
+      if (patch.ownerKeyHash !== undefined) box.ownerKeyHash = patch.ownerKeyHash;
+      if (patch.ownerKeyHint !== undefined) box.ownerKeyHint = patch.ownerKeyHint;
       persist();
       return box;
     },
@@ -200,6 +214,9 @@ function createPostgresStore(connectionString) {
       creatorName: row.creator_name,
       greeting: row.greeting,
       refCode: row.ref_code,
+      ownerKeySalt: row.owner_key_salt || null,
+      ownerKeyHash: row.owner_key_hash || null,
+      ownerKeyHint: row.owner_key_hint || null,
       unlockAt: new Date(row.unlock_at).toISOString(),
       revealPubliclyOnUnlock: Boolean(row.reveal_publicly),
       viewsCount: Number(row.views_count || 0),
@@ -243,12 +260,18 @@ function createPostgresStore(connectionString) {
         creator_name TEXT NOT NULL DEFAULT 'Host',
         greeting TEXT NOT NULL DEFAULT '',
         ref_code TEXT NOT NULL,
+        owner_key_salt TEXT,
+        owner_key_hash TEXT,
+        owner_key_hint TEXT,
         unlock_at TIMESTAMPTZ NOT NULL,
-        reveal_publicly BOOLEAN NOT NULL DEFAULT TRUE,
+        reveal_publicly BOOLEAN NOT NULL DEFAULT FALSE,
         views_count INTEGER NOT NULL DEFAULT 0,
         shares_count INTEGER NOT NULL DEFAULT 0,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
+      ALTER TABLE boxes ADD COLUMN IF NOT EXISTS owner_key_salt TEXT;
+      ALTER TABLE boxes ADD COLUMN IF NOT EXISTS owner_key_hash TEXT;
+      ALTER TABLE boxes ADD COLUMN IF NOT EXISTS owner_key_hint TEXT;
       CREATE TABLE IF NOT EXISTS letters (
         id TEXT PRIMARY KEY,
         box_slug TEXT NOT NULL REFERENCES boxes(slug) ON DELETE CASCADE,
@@ -340,9 +363,20 @@ function createPostgresStore(connectionString) {
     async createBox(box) {
       await init();
       const res = await pool.query(
-        `INSERT INTO boxes (slug, title, creator_name, greeting, ref_code, unlock_at, reveal_publicly)
-         VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
-        [box.slug, box.title, box.creatorName, box.greeting, box.refCode, box.unlockAt, box.revealPubliclyOnUnlock],
+        `INSERT INTO boxes (slug, title, creator_name, greeting, ref_code, owner_key_salt, owner_key_hash, owner_key_hint, unlock_at, reveal_publicly)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+        [
+          box.slug,
+          box.title,
+          box.creatorName,
+          box.greeting,
+          box.refCode,
+          box.ownerKeySalt || null,
+          box.ownerKeyHash || null,
+          box.ownerKeyHint || null,
+          box.unlockAt,
+          Boolean(box.revealPubliclyOnUnlock),
+        ],
       );
       return mapBox(res.rows[0]);
     },
@@ -351,13 +385,16 @@ function createPostgresStore(connectionString) {
       const cur = await this.getBox(slug);
       if (!cur) return null;
       const res = await pool.query(
-        `UPDATE boxes SET title=$2, greeting=$3, unlock_at=$4, reveal_publicly=$5 WHERE slug=$1 RETURNING *`,
+        `UPDATE boxes SET title=$2, greeting=$3, unlock_at=$4, reveal_publicly=$5, owner_key_salt=$6, owner_key_hash=$7, owner_key_hint=$8 WHERE slug=$1 RETURNING *`,
         [
           slug,
           patch.title ?? cur.title,
           patch.greeting ?? cur.greeting,
           patch.unlockAt ?? cur.unlockAt,
           patch.revealPubliclyOnUnlock ?? cur.revealPubliclyOnUnlock,
+          patch.ownerKeySalt !== undefined ? patch.ownerKeySalt : cur.ownerKeySalt,
+          patch.ownerKeyHash !== undefined ? patch.ownerKeyHash : cur.ownerKeyHash,
+          patch.ownerKeyHint !== undefined ? patch.ownerKeyHint : cur.ownerKeyHint,
         ],
       );
       return mapBox(res.rows[0]);
