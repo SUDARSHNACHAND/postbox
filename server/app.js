@@ -551,10 +551,10 @@ export function createApp() {
       }
     }
 
-    const rawOwnerKey =
-      typeof customOwnerKey === "string" && customOwnerKey.trim().length >= 4
-        ? customOwnerKey.trim().slice(0, 32)
-        : generateOwnerKey();
+    const rawOwnerKey = typeof customOwnerKey === "string" ? customOwnerKey.trim() : "";
+    if (rawOwnerKey.length < 4 || rawOwnerKey.length > 32) {
+      return res.status(400).json({ error: "Please set a Secret PIN / Key (4 to 32 characters) before creating your box." });
+    }
     const keyRec = createPasswordRecord(rawOwnerKey);
 
     const box = {
@@ -563,13 +563,13 @@ export function createApp() {
       creatorName: String(creatorName || "Friend").trim().slice(0, 40) || "Friend",
       greeting:
         String(greeting || "").trim().slice(0, 180) ||
-        "Write or draw anytime — no closing deadline! Only the box owner with the secret key can open on Jan 1, 2027.",
+        "Write or draw anytime — no closing deadline! Only the box creator's Secret PIN opens on Jan 1, 2027.",
       refCode: crypto.randomBytes(3).toString("hex"),
       ownerKeySalt: keyRec.salt,
       ownerKeyHash: keyRec.hash,
       ownerKeyHint: maskOwnerKeyHint(rawOwnerKey),
       unlockAt: safeUnlock,
-      revealPubliclyOnUnlock: false, // STRICT PRIVACY: only creator with Owner Key opens!
+      revealPubliclyOnUnlock: false, // STRICT PRIVACY: ONLY creator with Secret PIN can ever open!
       viewsCount: 0,
       sharesCount: 0,
       createdAt: new Date().toISOString(),
@@ -579,7 +579,7 @@ export function createApp() {
     await silentLog(store, req, res, "box_created", {
       boxSlug: slug,
       refCode: box.refCode,
-      detail: `Created "${box.title}" by ${box.creatorName} (Owner Key protected)`,
+      detail: `Created "${box.title}" by ${box.creatorName} (Secret PIN locked)`,
     });
 
     res.status(201).json({
@@ -590,13 +590,13 @@ export function createApp() {
         greeting: box.greeting,
         refCode: box.refCode,
         unlockAt: box.unlockAt,
-        revealPubliclyOnUnlock: box.revealPubliclyOnUnlock,
+        revealPubliclyOnUnlock: false,
         requiresOwnerKey: true,
         hasOwnerKey: true,
         ownerKeyHint: box.ownerKeyHint,
         createdAt: box.createdAt,
       },
-      ownerKey: rawOwnerKey, // Returned ONCE at creation!
+      // Do NOT include raw PIN in share response so it never gets accidentally pasted/shared
       sharePath: `/b/${box.slug}?ref=${box.refCode}`,
     });
   });
@@ -746,7 +746,8 @@ export function createApp() {
     const slug = slugify(req.params.slug);
     const box = await store.getBox(slug);
     if (!box) return res.status(404).json({ error: "Box not found" });
-    const newKey = generateOwnerKey();
+    const requested = typeof req.body?.newKey === "string" ? req.body.newKey.trim() : "";
+    const newKey = requested.length >= 4 && requested.length <= 32 ? requested : generateOwnerKey();
     const rec = createPasswordRecord(newKey);
     await store.updateBox(slug, {
       ownerKeySalt: rec.salt,

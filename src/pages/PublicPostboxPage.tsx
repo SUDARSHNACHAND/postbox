@@ -115,6 +115,7 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
   const [countdownText, setCountdownText] = useState("");
   const [letters, setLetters] = useState<PublicEnvelope[]>([]);
   const [loading, setLoading] = useState(true);
+  const [splashDone, setSplashDone] = useState(false);
   const [muted, setMuted] = useState(false);
   const [musicOn, setMusicOn] = useState(false);
   const [phase, setPhase] = useState<AppPhase>("idle");
@@ -388,6 +389,12 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
   // Cleanly stop BGM on unmount
   useEffect(() => () => bgm.stop(), []);
 
+  // Show the crimson Happy New Year 2027 splash screen briefly while booting seamlessly
+  useEffect(() => {
+    const id = window.setTimeout(() => setSplashDone(true), 1900);
+    return () => window.clearTimeout(id);
+  }, []);
+
   const openUnlockedLetter = async (letterId: string) => {
     try {
       const resp = await fetch(`/api/boxes/${encodeURIComponent(boxSlug)}/letters/${encodeURIComponent(letterId)}`);
@@ -627,10 +634,12 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
     <div className="atelier-shell">
       <div ref={containerRef} className="canvas-stage" />
 
-      {loading && (
-        <div className="loading-curtain">
-          <div className="loading-emblem">Open On 2027 · அஞ்சல் பெட்டி</div>
-          <p>Preparing crystal-clear glass post box…</p>
+      {(loading || !splashDone) && (
+        <div className="splash-curtain" role="status" aria-label="Happy New Year 2027">
+          <img src="/splash-2027.jpg" alt="Happy New Year 2027" className="splash-art" />
+          <div className="splash-loader-bar" aria-hidden="true">
+            <span />
+          </div>
         </div>
       )}
 
@@ -723,7 +732,7 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
       )}
 
       {/* Phase 1: Hero / Idle */}
-      {(phase === "idle" || phase === "posted") && !loading && (
+      {(phase === "idle" || phase === "posted") && !loading && splashDone && (
         <div className="hud-bottom-idle">
           <div className="idle-cta-row">
             <button
@@ -1116,17 +1125,18 @@ export function PublicPostboxPage({ boxSlug, onNavigateBox }: PublicPostboxPageP
             </header>
             <form className="share-body" onSubmit={handleOwnerKeySubmit}>
               <div className="rule-callout">
-                <strong>Instruction Rule:</strong> Anyone with this share link can drop wishes &amp; drawings inside
-                anytime, and can view only what <em>they</em> sent under <strong>My Sent</strong>. To unlock the
-                box and read all letters, enter the <strong>creator's Secret Owner Key</strong>!
+                <strong>Strict Lock Rule:</strong> Nobody can open this padlock or read any letters anytime. Starting{" "}
+                <strong>Jan 1, 2027 · 12:00 AM IST</strong>, ONLY the box creator can enter the{" "}
+                <strong>Secret PIN</strong> to unlock and read! You can view only what you sent under{" "}
+                <strong>My Sent</strong>.
               </div>
               <label className="stamp-field">
-                <span>Secret Owner Key</span>
+                <span>Creator Secret PIN</span>
                 <input
                   type="password"
                   value={ownerKeyInput}
                   onChange={(e) => setOwnerKeyInput(e.target.value)}
-                  placeholder="Enter Owner Key (e.g., PB-XXXX-XXXX)"
+                  placeholder="Enter Secret PIN (4+ chars)"
                   autoFocus
                   required
                 />

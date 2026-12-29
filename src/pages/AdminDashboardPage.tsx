@@ -435,8 +435,8 @@ export function AdminDashboardPage({ onNavigatePublic }: AdminDashboardPageProps
 
   if (!authChecked) {
     return (
-      <div className="admin-login-screen">
-        <div className="loading-emblem">Open On 2027 · Admin Vault</div>
+      <div className="splash-curtain" role="status" aria-label="Loading Admin Vault">
+        <img src="/splash-2027.jpg" alt="Happy New Year 2027" className="splash-art" />
       </div>
     );
   }

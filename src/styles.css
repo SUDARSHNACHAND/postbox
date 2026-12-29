@@ -2383,3 +2383,101 @@ body,
   background: rgba(29, 79, 145, 0.14);
   color: #183f73;
 }
+
+/* ===========================
+   HAPPY NEW YEAR 2027 SPLASH SCREEN & MANDATORY PIN UI
+   =========================== */
+.splash-curtain {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: #c81c34;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  animation: splashFadeIn 280ms ease-out;
+}
+
+@keyframes splashFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.splash-art {
+  width: min(460px, 92vw);
+  max-height: 82dvh;
+  object-fit: contain;
+  animation: splashPop 900ms cubic-bezier(0.05, 0.7, 0.1, 1);
+  user-select: none;
+  pointer-events: none;
+}
+
+@keyframes splashPop {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.splash-loader-bar {
+  position: absolute;
+  bottom: calc(32px + env(safe-area-inset-bottom, 0px));
+  width: min(180px, 52vw);
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 224, 152, 0.28);
+  overflow: hidden;
+}
+
+.splash-loader-bar span {
+  display: block;
+  width: 45%;
+  height: 100%;
+  border-radius: 999px;
+  background: #f8d477;
+  animation: splashSlide 1.2s ease-in-out infinite;
+}
+
+@keyframes splashSlide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(250%); }
+}
+
+.pin-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.pin-input-wrap input {
+  width: 100%;
+  padding-right: 34px !important;
+}
+
+.pin-eye-btn {
+  position: absolute;
+  right: 7px;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+}
+
+.btn-whatsapp {
+  background: #1c8549;
+  border-color: #156d3b;
+  color: #fff;
+}
+
+.btn-whatsapp:hover {
+  background: #166f3c;
+  color: #fff;
+}
